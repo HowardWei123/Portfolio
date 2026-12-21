@@ -49,15 +49,13 @@ const About = () => {
 
           <div className="grid lg:grid-cols-2 gap-8 md:gap-12 items-center">
             {/* Left Column - Content */}
-              <div className="md:flex md:flex-col space-y-4 md:space-y-6 hidden">
+              <div className="space-y-4 md:space-y-6">
                 <div className="space-y-3 md:space-y-4">
                   <h3 className="text-lg md:text-xl font-semibold text-slate-100">
                     Who I Am
                   </h3>
                   <p className="text-xs md:text-sm lg:text-base text-slate-300 leading-relaxed">
-                    I&apos;m a passionate Computer Science undergraduate student with specializtions in 
-                    software engineering, machine learning, and ETL pipelines. My journey in tech
-                    began with modding Minecraft tools at 10 years old and has evolved into a full-fledged career.
+                    I&apos;m an Associate Software Engineer at Cytokinetics, where I build software for clinical trial data review and audit trail analysis.
                   </p>
                 </div>
 
@@ -66,9 +64,7 @@ const About = () => {
                     What I Do
                   </h3>
                   <p className="text-xs md:text-sm lg:text-base text-slate-300 leading-relaxed">
-                    I specialize in full-stack development, with expertise in machine learning frameworks and data science 
-                    such as LangChain, PostgreSQL, and AWS. My current focus areas include agentic AI and cloud computing
-                    oriented around making a difference in people&apos;s lives.
+                    My work spans LangChain and AWS multi-agent systems, Python data workflows, and scientific visualization. Outside work, I&apos;ve trained machine learning models on Formula 1 telemetry and helped build a location-aware restaurant recommendation system.
                   </p>
                 </div>
               </div>
@@ -83,10 +79,10 @@ const About = () => {
                 <div className="space-y-3 md:space-y-4">
                   <div>
                     <h5 className="text-xs md:text-sm lg:text-base font-medium text-cyan-400">
-                      Bachelor of Science in Computer Science
+                      B.S. in Computer Science, Minor in Business
                     </h5>
                     <p className="text-xs lg:text-sm text-slate-300">
-                      San Jose State University • Expected 2027
+                      San Jose State University · San Jose, CA · Expected May 2027
                     </p>
                   </div>
                 </div>
@@ -99,22 +95,15 @@ const About = () => {
                 </h4>
                 <div className="flex flex-wrap gap-1 md:gap-2">
                   {[
-                    'Agentic LLM Systems',
-                    'Machine Learning',
-                    'Data Science',
-                    'Fullstack Development',
-                    'Systems Architecture',
+                    'Agentic AI',
                     'Bioinformatics',
                     'Open Source',
                     'Problem Solving',
-                    'Data Structures',
-                    'Algorithms',
-                    'Cloud Computing',
-                    'Gaming',
                     'Sports',
                     'Formula 1',
+                    'LLM Inference',
                     'Rock Climbing',
-                    'Entertainment'
+                    'Systems Architecture',
                   ].map((interest, index) => (
                     <span
                       key={index}
@@ -133,4 +122,4 @@ const About = () => {
   );
 };
 
-export default About; 
+export default About;

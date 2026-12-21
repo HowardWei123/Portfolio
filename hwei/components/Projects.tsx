@@ -1,6 +1,5 @@
 'use client';
 
-import Image from 'next/image';
 import { useState, useEffect } from 'react';
 
 interface Project {
@@ -8,7 +7,6 @@ interface Project {
   title: string;
   description: string;
   technologies: string[];
-  image: string;
   githubUrl: string;
   liveUrl?: string;
 }
@@ -40,44 +38,38 @@ const Projects = () => {
   const projects: Project[] = [
     {
       id: 1,
-      title: 'F1TelemetryML',
+      title: 'Telemetry Driving Style Regression',
       description:
-        'A machine learning platform for analyzing Formula 1 telemetry data, providing insights into driver performance and car dynamics.',
-      technologies: ['Python', 'GCP', 'PyTorch', 'Pandas', 'Matplotlib', 'Scikit-learn, XGBoost'],
-      image: '/projImgs/f1telemetryml.jpg',
+        'Trained four models (Ridge, Random Forest, Multilayer Perceptron, and LSTM) on more than 146,000 Formula 1 corner telemetry samples to predict three measures of driving style across familiar and unseen tracks. The best model, an LSTM, achieved a test mean absolute error of 0.0259.',
+      technologies: ['Python', 'GCP', 'PyTorch', 'XGBoost', 'Pandas', 'NumPy', 'Matplotlib'],
       githubUrl: 'https://github.com/HowardWei123/f1-telemetry-ml',
     },
     {
       id: 2,
       title: 'SpotlightAI',
       description:
-        'A restaurant discovery platform that combines recent Google Places data and historical Yelp reviews into a retrieval-augmented generation pipeline, so users get context-aware suggestions grounded in real customer feedback and their location.',
-      technologies: ['Python', 'GCP', 'ChromaDB', 'FastAPI', 'PostgreSQL', 'Streamlit', 'GeoPy'],
-      image: '/icons/gcp.svg',
+        'Coordinated development of a restaurant recommendation system that uses reviews and the user’s location. Built a ChromaDB-backed retrieval-augmented generation (RAG) pipeline that made search and recommendations five times as accurate.',
+      technologies: ['Python', 'GCP', 'ChromaDB', 'FastAPI', 'Postman', 'GeoPy', 'PostgreSQL', 'Streamlit'],
       githubUrl: 'https://github.com/zayba5/Spotlight-AI',
     },
     {
       id: 3,
       title: 'EmotionAI',
       description:
-        'A computer-vision application that detects human emotions from live webcam feeds using a PyTorch model and OpenCV, packaged in a Streamlit interface for interactive experimentation and demos.',
+        'A computer-vision application that detects facial expressions from a live webcam feed using PyTorch and OpenCV, with a Streamlit interface for demos and experimentation.',
       technologies: ['Python', 'PyTorch', 'OpenCV', 'Pandas', 'Matplotlib', 'Streamlit'],
-      image: '/projImgs/EmotionAIDemo.png',
       githubUrl: 'https://github.com/HowardWei123/EmotionAI',
     },
     {
       id: 4,
       title: 'ByTech',
       description:
-        'A full-stack online classroom for programming instructors, built with an interactive Next.js frontend on top of Firebase so teachers can design lessons, manage student data, and iterate quickly using Agile workflows.',
+        'A full-stack online classroom where programming instructors can create lessons and manage student data, built with Next.js and Firebase.',
       technologies: ['Next.js', 'Tailwind CSS', 'TypeScript', 'Firebase', 'Pyodide', 'Agile', 'Vercel'],
-      image: '/projImgs/ByTechProj.png',
       githubUrl: 'https://github.com/Teddygat0r/dualhacks',
       liveUrl: 'https://dualhacks.vercel.app',
     },
   ];
-
-
 
   return (
     <section id="projects" className="py-12 md:py-16 lg:py-20">
@@ -90,72 +82,51 @@ const Projects = () => {
             <h2 className="text-2xl md:text-3xl lg:text-4xl font-bold mb-3 md:mb-4">
               <span className="gradient-text">Featured Projects</span>
             </h2>
-            <p className="text-sm md:text-base lg:text-lg text-slate-300 max-w-2xl mx-auto">
-              A showcase of my recent work and projects that demonstrate my skills and passion for development
-            </p>
           </div>
-
-
 
           {/* Featured Projects */}
           <div className="mb-12 md:mb-16">
             <div className="grid lg:grid-cols-2 gap-6 md:gap-8">
-              {projects
-                .map((project) => (
-                  <div key={project.id} className="bg-slate-700/60 rounded-xl shadow-lg overflow-hidden card-hover">
-                    <div className="h-40 md:h-48 relative overflow-hidden">
-                      <Image 
-                        src={project.image} 
-                        alt={project.title}
-                        fill
-                        className="object-cover"
-                        onLoad={(e) => {
-                          const target = e.target as HTMLImageElement;
-                          target.style.opacity = '1';
-                        }}
-                        style={{ opacity: 0 }}
-                      />
-                    </div>
-                    <div className="p-4 md:p-6">
-                      <h4 className="text-base md:text-lg font-semibold text-slate-100 mb-2 md:mb-3">
-                        {project.title}
-                      </h4>
-                      <p className="md:flex hidden text-xs md:text-sm text-slate-300 mb-3 md:mb-4 leading-relaxed">
-                        {project.description}
-                      </p>
-                      <div className="flex flex-wrap gap-1 md:gap-2 mb-4 md:mb-6">
-                        {project.technologies.map((tech) => (
-                          <span
-                            key={tech}
-                            className="px-1 md:px-2 py-1 bg-blue-900/30 text-blue-300 text-xs rounded-full"
-                          >
-                            {tech}
-                          </span>
-                        ))}
-                      </div>
-                      <div className="flex gap-3 md:gap-4">
-                        <a
-                          href={project.githubUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="flex-1 bg-slate-700/60 text-white border border-slate-200 text-center py-2 px-4 text-sm md:text-base rounded-lg hover:bg-slate-200 hover:text-slate-900 transition-colors"
-                        >
-                          View Code
-                        </a>
-                        {project.liveUrl && (
-                          <a
-                            href={project.liveUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="flex-1 bg-blue-600/50 text-white text-center py-2 px-4 text-sm md:text-base rounded-lg hover:bg-blue-700 transition-colors"
-                          >
-                            Live Demo
-                          </a>
-                        )}
-                      </div>
-                    </div>
+              {projects.map((project) => (
+                <article key={project.id} className="flex flex-col bg-slate-700/60 rounded-xl shadow-lg p-4 md:p-6 card-hover">
+                  <h3 className="text-base md:text-lg font-semibold text-slate-100 mb-2 md:mb-3">
+                    {project.title}
+                  </h3>
+                  <p className="text-xs md:text-sm text-slate-300 mb-3 md:mb-4 leading-relaxed">
+                    {project.description}
+                  </p>
+                  <div className="flex flex-wrap gap-1 md:gap-2 mb-4 md:mb-6">
+                    {project.technologies.map((tech) => (
+                      <span
+                        key={tech}
+                        className="px-1 md:px-2 py-1 bg-blue-900/30 text-blue-300 text-xs rounded-full"
+                      >
+                        {tech}
+                      </span>
+                    ))}
                   </div>
-                ))}
+                  <div className="flex gap-3 md:gap-4 mt-auto">
+                    <a
+                      href={project.githubUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex-1 bg-slate-700/60 text-white border border-slate-200 text-center py-2 px-4 text-sm md:text-base rounded-lg hover:bg-slate-200 hover:text-slate-900 transition-colors"
+                    >
+                      View Code
+                    </a>
+                    {project.liveUrl && (
+                      <a
+                        href={project.liveUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex-1 bg-blue-600/50 text-white text-center py-2 px-4 text-sm md:text-base rounded-lg hover:bg-blue-700 transition-colors"
+                      >
+                        Live Demo
+                      </a>
+                    )}
+                  </div>
+                </article>
+              ))}
             </div>
           </div>
 
@@ -182,4 +153,4 @@ const Projects = () => {
   );
 };
 
-export default Projects; 
+export default Projects;

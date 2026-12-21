@@ -50,15 +50,14 @@ const Hero = () => {
           </h1>
           {/* Title */}
           <h2 className="text-lg md:text-xl lg:text-2xl xl:text-3xl text-slate-300 mb-6 md:mb-8 font-medium">
-            Computer Science Undergraduate at{' '}
+            Computer Science Student at{' '}
             <span className="bg-gradient-to-r from-blue-600 to-yellow-500 bg-clip-text text-transparent font-bold">
               San Jose State University
             </span>
           </h2>
           {/* Description */}
           <p className="text-sm md:text-base lg:text-lg xl:text-xl text-slate-300 max-w-4xl mx-auto mb-8 md:mb-12 leading-relaxed">
-            I&apos;m an experienced developer with a passion for software development, machine learning, and data analysis. 
-            Currently pursuing my degree while building real-world projects and expanding my technical skills.
+            Specialized in fullstack development, artifical intelligence, and data science.
           </p>
           {/* CTA Buttons */}
           <div className="flex flex-col sm:flex-row gap-3 md:gap-4 justify-center items-center">
@@ -81,4 +80,4 @@ const Hero = () => {
   );
 };
 
-export default Hero; 
+export default Hero;

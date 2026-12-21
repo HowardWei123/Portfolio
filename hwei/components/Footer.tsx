@@ -43,8 +43,7 @@ const Footer = () => {
               <span className="text-base md:text-lg font-bold gradient-text">Howard Wei</span>
             </div>
             <p className="text-xs md:text-sm text-slate-300 leading-relaxed">
-              Computer Science undergraduate passionate about creating innovative solutions 
-              and building meaningful applications.
+              Associate Software Engineer at Cytokinetics and computer science student at San Jose State University.
             </p>
           </div>
 
@@ -71,6 +70,16 @@ const Footer = () => {
                 }}
               >
                 About
+              </a>
+              <a
+                href="#experience"
+                className="text-slate-300 hover:text-blue-400 transition-colors text-xs md:text-sm"
+                onClick={(e) => {
+                  e.preventDefault();
+                  document.getElementById('experience')?.scrollIntoView({ behavior: 'smooth' });
+                }}
+              >
+                Experience
               </a>
               <a
                 href="#skills"
@@ -134,7 +143,7 @@ const Footer = () => {
               GitHub
             </a>
             <a
-              href="https://linkedin.com/in/weihoward"
+              href="https://www.linkedin.com/in/weihoward"
               target="_blank"
               rel="noopener noreferrer"
               className="text-slate-300 hover:text-blue-400 transition-colors"
@@ -154,4 +163,4 @@ const Footer = () => {
   );
 };
 
-export default Footer; 
+export default Footer;

@@ -1,7 +1,7 @@
 import * as T from 'three'
 import { makeCar } from './raceCar'
 
-import {length,wrap,point,right,at,heading,racingLine,carHeading,speedAt,advance} from './raceRoute'
+import {length,wrap,point,right,at,heading,racingLine,carHeading,speedAt,advance,roadEdge,kerbCenter} from './raceRoute'
 import { createSky } from './raceSky'
 
 import { streetLights } from './streetLights'
@@ -56,15 +56,15 @@ export function createCircuit(canvas: HTMLCanvasElement) {
   }
   strip(-9.2,9.2,asphalt,0)
   for (const side of [-1,1]) {
-    const edge = side*6.5
+    const edge = side*roadEdge
     strip(edge-.14,edge+.14,paint,.004)
-    strip(side*7-.39,side*7+.39,paint,.006)
-    strip(side*7-.39,side*7+.39,blue,.01,true)
+    strip(side*kerbCenter-.39,side*kerbCenter+.39,paint,.006)
+    strip(side*kerbCenter-.39,side*kerbCenter+.39,blue,.01,true)
   }
 
   // Reserve the complete shoreline, including the end caps. The water and
   // footprint tests use the same cross sections, not a building's nearest bend.
-  const shore = {start:690,end:1450,inner:15,outer:125}
+  const shore = {start:770,end:1450,inner:15,outer:125}
   strip(-shore.outer,-shore.inner,city.water,-.01,false,shore.start,shore.end)
   const waterLines = stations.flatMap(({center,normal},i)=>{
     const s = i*length/segments
@@ -130,7 +130,7 @@ export function createCircuit(canvas: HTMLCanvasElement) {
   const spokeShape = new T.BoxGeometry(.18,30,.18)
   const podShape = new T.BoxGeometry(3,2,2)
   const wheel = new T.Group()
-  wheel.position.set(57,34,-212)
+  wheel.position.set(57,34,-235)
   const rim = new T.Mesh(new T.TorusGeometry(30,.65,6,72),city.cyan)
   wheel.add(rim)
   for(let i=0;i<24;i++) {
@@ -197,7 +197,7 @@ export function createCircuit(canvas: HTMLCanvasElement) {
       const building = at(s,side*42)
       const nearLandmark = (Math.abs(building.x-111)<49 && Math.abs(building.z-327)<48)
         || (Math.abs(building.x-243)<80 && Math.abs(building.z+222)<34)
-        || (Math.abs(building.x-57)<48 && Math.abs(building.z+212)<24)
+        || (Math.abs(building.x-57)<48 && Math.abs(building.z+235)<24)
       if (coast && side===-1) {
         // The open side of the corniche faces the water.
         if (i%12===0) block(paint,s,-32,.03,1,.03,5)
@@ -298,7 +298,8 @@ export function createCircuit(canvas: HTMLCanvasElement) {
   let distance = 103
   const follow = createDrone(camera,distance)
   function draw(dt:number,phase:number) {
-    const speed = speedAt(distance)
+    // Midpoint speed keeps braking distances consistent across frame rates.
+    const speed = speedAt(advance(distance,speedAt(distance)*dt/2))
     distance = advance(distance,speed*dt)
     const u = wrap(distance)
     const target = racingLine.getPoint(u)

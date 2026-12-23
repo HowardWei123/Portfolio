@@ -3,9 +3,12 @@ import * as T from 'three'
 // Intersection coordinates (x, z) and corner radius, all in metres.
 // Tangent arcs keep the entire stretch between two corners exactly straight.
 const layout = [
-  [0,-143,24], [155,-143,38], [155,-323,46], [320,-323,88],
-  [500,-410,185], [694,-360,148], [760,-185,162], [710,5,140],
-  [857,200,62], [785,270,48], [44,270,25], [44,155,50], [0,90,68],
+  // Tight downtown switchback opening into a faster pair of bends.
+  [0,-215,16], [106,-124,25], [151,-323,62], [312,-280,70],
+  // Sustained waterfront sweep followed by a flat-out change of direction.
+  [490,-445,204], [694,-360,160], [760,-185,175], [733,0,190],
+  // Double right onto the strip, then a hairpin and two opening turns.
+  [868,213,62], [785,270,78], [-53,270,18], [75,162,50], [0,95,58],
 ]
 const vertices = layout.map(([x,z]) => new T.Vector3(x,0,z))
 const up = new T.Vector3(0,1,0)
@@ -80,12 +83,19 @@ function fastSection(s:number) {
     * (1-T.MathUtils.smoothstep(s,sweepEnd,sweepEnd+110))
 }
 
+export const roadEdge = 6.5
+export const kerbCenter = 7
+// Rear tyre outer edge relative to the centre of the chassis.
+const halfWidth = .755 + .36/2
+const outside = roadEdge - halfWidth - .045
+const apexOffset = kerbCenter - halfWidth - .035
+
 // Connect the outside edges of neighbouring turns with a common tangent.
 function buildRacingLine() {
   const n = corners.length
   const links = sections.map((c,i) => {
     const prev = sections[(i+n-1)%n]
-    const width = prev.sign === c.sign ? Math.min(5.45,c.straight*.14) : Math.min(4,c.straight*.04)
+    const width = Math.min(outside,c.straight*(prev.sign===c.sign ? .18 : .06))
     const a = at(c.entry-c.straight,prev.sign*width)
     const b = at(c.entry,c.sign*width)
     return {a,dir:b.sub(a).normalize()}
@@ -96,7 +106,6 @@ function buildRacingLine() {
     return a.clone().addScaledVector(dir,next.a.clone().sub(a).dot(normal)/dir.dot(normal))
   })
 
-  const apexOffset = 5.86
   let perimeter = 0
   const bends = nodes.map((v,i) => {
     const c = corners[i]
@@ -186,38 +195,66 @@ export const racingLine = buildRacingLine()
 // Short connectors belong to the same sequence, irrespective of turn direction.
 // Only a separate approach straight gives the driver another braking zone.
 const approachLength = 100
-const travelled = racingLine.getLengths(samples*8)
-const metres = (i:number) => travelled[(i+1)*8]-travelled[i*8]
-const canBrake = curvature.map((_,i) => {
-  const {section,offset} = sample(i*step)
-  return section.straight >= approachLength && offset <= -step
+// Resolve braking more finely than the camera and road splines.
+const speedSamples = samples*4
+const travelled = racingLine.getLengths(speedSamples*2)
+const speedStep = length/speedSamples
+const metres = (i:number) => travelled[(i+1)*2]-travelled[i*2]
+const canBrake = Array.from({length:speedSamples},(_,i) => {
+  const {section,offset} = sample(i*speedStep)
+  return section.straight >= approachLength && offset <= -speedStep
 })
-const speeds = curvature.map((_,i) => {
-  const {section,offset} = sample(i*step)
-  if (offset < 0 || section.radius >= flatOutRadius) return 65
-  const apex = section.arc/2
-  // Release grip for acceleration as the steering unwinds after the apex.
-  const exit = Math.max(0,offset-apex)
-  return Math.sqrt(15*section.radius + 11*exit**2/apex)
+// Estimate curvature along the tyre path, including turn-in before the road
+// itself bends. The same grip has to cover steering and longitudinal load.
+const topSpeed = 325/3.6
+// Leave a small margin for changes in curvature between samples.
+const usableGrip = .97
+const grip = 17*usableGrip
+const downforce = .0038*usableGrip
+const pathCurvature = Array.from({length:speedSamples},(_,i) => {
+  const s = i*speedStep
+  return carHeading(advance(s,-2)).angleTo(carHeading(advance(s,2)))/4
 })
-// Carry the tightest remaining speed limit back to the sequence entry.
-// Then take all available acceleration without needing a second brake input.
-// Repeat to propagate limits across the lap seam.
+function remainingGrip(i:number,speed:number) {
+  const total = grip + downforce*speed**2
+  const lateral = pathCurvature[i]*speed**2
+  return Math.sqrt(Math.max(0,total**2-lateral**2))
+}
+const speeds = pathCurvature.map(k => Math.sqrt(grip/Math.max(k-downforce,grip/topSpeed**2)))
+
+// Work back from the grip limit to find the last viable braking point.
+// Keep a single braking zone for linked turns, then accelerate as soon as
+// steering frees up grip. Repeat to propagate limits across the lap seam.
 for (let pass=0; pass<2; pass++) {
-  for (let i=samples-1;i>=0;i--) {
-    const next = speeds[(i+1)%samples]
-    const limit = canBrake[i] ? Math.sqrt(next**2+2*22*metres(i)) : next
-    speeds[i] = Math.min(speeds[i],limit)
+  for (let i=speedSamples-1;i>=0;i--) {
+    const next = speeds[(i+1)%speedSamples]
+    if (speeds[i]<=next) continue
+    if (!canBrake[i]) {
+      speeds[i] = next
+      continue
+    }
+    // Solve v² = u² + 2as with braking force limited by cornering load.
+    let lo = next, hi = speeds[i]
+    for (let j=0;j<14;j++) {
+      const v = (lo+hi)/2
+      if (v**2-next**2 <= 2*remainingGrip(i,v)*metres(i)) lo=v
+      else hi=v
+    }
+    speeds[i] = lo
   }
-  for (let i=0;i<samples;i++) {
-    const prev = (i+samples-1)%samples
-    speeds[i] = Math.min(speeds[i],Math.sqrt(speeds[prev]**2+2*11*metres(prev)))
+  for (let i=0;i<speedSamples;i++) {
+    const prev = (i+speedSamples-1)%speedSamples
+    const v = speeds[prev]
+    // Specific power (W/kg) divided by speed gives acceleration before drag.
+    const drive = Math.min(13,920/v) - .0012*v**2
+    const acceleration = Math.min(drive,remainingGrip(prev,v))
+    speeds[i] = Math.min(speeds[i],Math.sqrt(v**2+2*acceleration*metres(prev)))
   }
 }
 export function speedAt(s:number) {
-  const index = wrap(s)*samples
+  const index = wrap(s)*speedSamples
   const i = Math.floor(index)
-  return T.MathUtils.lerp(speeds[i],speeds[(i+1)%samples],index-i)
+  return T.MathUtils.lerp(speeds[i],speeds[(i+1)%speedSamples],index-i)
 }
 
 // Advance in metres along the actual racing line, then map back to track station.

@@ -29,7 +29,7 @@ export default function RootLayout({
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <link rel="icon" href="/favicon.ico" />
       </head>
-      <body className={`${atkinsonHyperlegible.className} min-h-screen transition-colors duration-300`}>
+      <body className={atkinsonHyperlegible.className}>
         {children}
         <Analytics />
       </body>

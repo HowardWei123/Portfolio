@@ -3,10 +3,11 @@ import * as T from 'three'
 // Follow the camera's position only. Sky directions stay fixed in world space.
 export function createSky(scene: T.Scene) {
   const phase = { value: 0 }
+  const rain = { value: 0 }
   const horizon = { value: new T.Color() }
   const solar = { value: new T.Vector3() }
   const material = new T.ShaderMaterial({
-    uniforms: { phase, horizon, solar },
+    uniforms: { phase, horizon, solar, rain },
     side: T.BackSide,
     depthWrite: false,
     vertexShader: `
@@ -16,7 +17,7 @@ export function createSky(scene: T.Scene) {
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
       }`,
     fragmentShader: `
-      uniform float phase;
+      uniform float phase, rain;
       uniform vec3 horizon, solar;
       varying vec3 ray;
       float hash(vec2 p) {
@@ -50,6 +51,45 @@ export function createSky(scene: T.Scene) {
         float clouds = noise(p)*.6 + noise(p*2.7)*.28 + noise(p*6.)*.12;
         vec3 tint = mix(vec3(1.),vec3(.045,.065,.14),phase);
         sky = mix(sky,tint,.58*smoothstep(.52,.78,clouds)*smoothstep(.02,.13,h));
+        sky = mix(sky,horizon*(.55+.64*clouds),rain*.96);
+
+        // Low, overlapping multi-peak mountain ridges with dark heavily vegetated
+        // silhouettes: subtle contrast by day, blending into the night sky, and
+        // barely visible through rain haze. Kept well below moon and stars.
+        float az = atan(d.z,d.x);
+        float ridgeFar = .044 + .026*sin(az*3.+.6) + .018*sin(az*7.-1.2) + .010*abs(sin(az*11.+.3));
+        float ridgeMid = .029 + .018*sin(az*4.-.9) + .014*abs(cos(az*6.+.8)) + .008*sin(az*15.);
+        float ridgeNear = .017 + .009*sin(az*5.+1.7) + .007*cos(az*13.-.4);
+        float cityStep = hash(vec2(floor(az*44.),3.7));
+        float skyline = .011 + .020*step(.42,cityStep)*cityStep;
+        float treeline = .008 + .006*(.5+.5*sin(az*65.))*noise(vec2(az*18.,2.1));
+        vec3 colFar = mix(vec3(.19,.25,.26),vec3(.009,.014,.032),phase);
+        vec3 colMid = mix(vec3(.11,.17,.16),vec3(.006,.010,.024),phase);
+        vec3 colNear = mix(vec3(.06,.11,.095),vec3(.004,.007,.018),phase);
+        colFar = mix(colFar,vec3(.035,.048,.062),dusk*.55);
+        colMid = mix(colMid,vec3(.022,.034,.046),dusk*.55);
+        colNear = mix(colNear,vec3(.014,.024,.032),dusk*.55);
+        // Rain haze washes the peaks out until they are just barely visible.
+        colFar = mix(colFar,horizon*.94,rain*.92);
+        colMid = mix(colMid,horizon*.91,rain*.89);
+        colNear = mix(colNear,horizon*.88,rain*.86);
+        // Blend slightly with the horizon so daylight reads as forested distance
+        // while keeping dark peaks blended cleanly into the night sky.
+        float farMix = mix(.74,.96,phase);
+        float midMix = mix(.86,.98,phase);
+        float nearMix = mix(.92,1.,phase);
+        float mFar = smoothstep(ridgeFar+.0022,ridgeFar-.0012,h);
+        sky = mix(sky,mix(horizon,colFar,farMix),mFar);
+        float mMid = smoothstep(ridgeMid+.0020,ridgeMid-.0010,h);
+        sky = mix(sky,mix(horizon,colMid,midMix),mMid);
+        float nearH = max(max(ridgeNear,skyline),treeline);
+        float mNear = smoothstep(nearH+.0016,nearH-.0009,h);
+        sky = mix(sky,mix(horizon,colNear,nearMix),mNear);
+        // Keep only a whisper of crest definition in dry daylight.
+        float eVis = (1.-phase)*(1.-rain*.9)*.14;
+        sky = mix(sky,colMid*.7,smoothstep(.0024,0.,abs(h-ridgeMid))*eVis);
+        sky = mix(sky,colFar*.75,smoothstep(.0026,0.,abs(h-ridgeFar))*eVis);
+
         gl_FragColor = vec4(sky,1.);
         #include <colorspace_fragment>
       }`
@@ -57,7 +97,8 @@ export function createSky(scene: T.Scene) {
   const dome = new T.Mesh(new T.SphereGeometry(350,48,24),material)
   dome.renderOrder = -1
   scene.add(dome)
-  return (camera:T.Camera, sun:T.DirectionalLight, fog:T.Fog, progress:number) => {
+  return (camera:T.Camera, sun:T.DirectionalLight, fog:T.Fog, progress:number, wet:number) => {
+    rain.value = wet
     dome.position.copy(camera.position)
     phase.value = progress
     horizon.value.copy(fog.color)

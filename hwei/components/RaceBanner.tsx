@@ -2,11 +2,15 @@ import { useEffect, useRef, useState } from 'react'
 import Racer from './Racer'
 import styles from './RaceBanner.module.css'
 
+const ease = (t:number) => t*t*(3-2*t)
+
 export default function RaceBanner({ dark }: { dark: boolean }) {
   const [playing, setPlaying] = useState(false)
+  const [rain, setRain] = useState(false)
   const [available, setAvailable] = useState(false)
   const [fallback, setFallback] = useState(false)
   const canvas = useRef<HTMLCanvasElement>(null)
+  const lens = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
@@ -27,15 +31,27 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
     import('./circuit').then(({createCircuit})=>{
       if (disposed) return
       const race = createCircuit(element)
-      let last = 0, frame = 0
+      let last = 0, frame = 0, weather = 0, residue = 0
+      let lineWater = 0, standingWater = 0
       const style = getComputedStyle(document.documentElement)
       const draw = (time:number) => {
-        const dt = last ? Math.min((time-last)/1000,.05) : 0
+        const elapsed = last ? (time-last)/1000 : 0
+        const dt = Math.min(elapsed,.05)
         last=time
         const phase = Number(style.getPropertyValue('--night')) || 0
         const moving = element.dataset.playing === 'true'
-        race.draw(moving ? dt : 0,phase)
-        frame = moving || (phase>0 && phase<1) ? requestAnimationFrame(draw) : 0
+        // Rain clears before the surface. Tyres clear the racing line
+        // while water remains on the less travelled parts of the road.
+        const raining = element.dataset.rain==='true'
+        weather = Math.max(0,Math.min(1,weather+(raining?1:-1)*elapsed/9))
+        lineWater = raining ? Math.min(1,lineWater+elapsed/9) : Math.max(0,lineWater-elapsed/17)
+        standingWater = raining ? Math.min(1,standingWater+elapsed/9) : Math.max(0,standingWater-elapsed/32)
+        const rain = ease(weather)
+        residue = Math.max(rain,residue-elapsed/15)
+        if(lens.current) lens.current.style.opacity=String(residue)
+        race.draw(moving ? dt : 0,phase,rain,ease(lineWater),ease(standingWater))
+        const changing = raining ? weather<1 : standingWater>0 || residue>0
+        frame = moving || changing || (phase>0 && phase<1) ? requestAnimationFrame(draw) : 0
       }
       const wake = () => {
         if (!frame) {
@@ -44,7 +60,7 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
         }
       }
       const observer = new MutationObserver(wake)
-      observer.observe(element,{attributes:true,attributeFilter:['data-playing','data-dark']})
+      observer.observe(element,{attributes:true,attributeFilter:['data-playing','data-dark','data-rain']})
       // Coalesce resize events with the next frame, including when paused.
       const resize = new ResizeObserver(wake)
       resize.observe(element)
@@ -98,7 +114,21 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
           <Racer/>
         </>}
       </svg>
-      <canvas ref={canvas} data-playing={playing} data-dark={dark} aria-hidden/>
+      <canvas ref={canvas} data-playing={playing} data-dark={dark} data-rain={rain} aria-hidden/>
+      <div ref={lens} className={styles.lens} aria-hidden>
+        {Array.from({length:5},(_,i)=>
+          <i key={i} style={{left:`${(i*37+7)%94}%`,width:1.5+i%3*.5,height:10+i%4*3,
+            animationDuration:`${7+i%4}s`,animationDelay:`-${i*1.9}s`,
+            animationPlayState:playing?'running':'paused'}}/>)}
+      </div>
+      {available && <button className={styles.rain} aria-label="Rain" aria-pressed={rain}
+        title={rain?'Switch to dry weather':'Switch to rain'} onClick={()=>setRain(!rain)}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
+          strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+          <path d="M5 14a4 4 0 0 1 0-8 6 6 0 0 1 11.4 1.2A3.5 3.5 0 1 1 19 14H5Z"/>
+          <path d="m8 17-1 2m6-2-2 4m7-4-1 2"/>
+        </svg>
+      </button>}
       {available && <button aria-label={playing ? 'Pause race animation' : 'Play race animation'}
         onClick={() => setPlaying(!playing)}>
         <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden>

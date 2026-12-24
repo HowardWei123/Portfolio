@@ -1,8 +1,12 @@
 import * as T from 'three'
+import {advance,carHeading,positionAt,speedAt} from './raceRoute'
+import {wheelLift} from './raceKerbs'
 
 // Car coordinates are in metres, with the nose pointing down the negative Z axis.
 export function makeCar(reflections: (shader:T.WebGLProgramParametersWithUniforms)=>void) {
+  const car = new T.Group()
   const body = new T.Group()
+  car.add(body)
   const blue = new T.MeshPhongMaterial({color: 0x041448, shininess: 78, specular: 0x4166bd})
   // A blue edge reflection follows the viewing angle on the curved bodywork.
   blue.onBeforeCompile = shader => {
@@ -15,7 +19,22 @@ export function makeCar(reflections: (shader:T.WebGLProgramParametersWithUniform
   }
   const carbon = new T.MeshPhongMaterial({color: 0x10182d})
   const trim = new T.MeshPhongMaterial({color: 0x164396, specular: 0x70aeff})
-  const rubber = new T.MeshPhongMaterial({color: 0x141a24, shininess: 10, specular: 0x282d38})
+  const tread = {value:0}
+  const wetBlue = new T.Color(0x168bff)
+  const stripe = new T.MeshBasicMaterial({color:0xf0f4fc})
+  const wetRubber = new T.MeshPhongMaterial({color:0x212938,shininess:24,specular:0x435067})
+  // Circumferential channels in the tyre profile, with angled drainage cuts.
+  wetRubber.onBeforeCompile = shader=>{
+    shader.uniforms.treadDepth=tread
+    shader.vertexShader = 'varying vec2 treadUV;\n'+shader.vertexShader.replace(
+      '#include <begin_vertex>','#include <begin_vertex>\n treadUV=uv;')
+    shader.fragmentShader = 'varying vec2 treadUV; uniform float treadDepth;\n'+shader.fragmentShader.replace(
+      '#include <opaque_fragment>',`
+        float cut=abs(fract(36.*treadUV.x-1.8*abs(treadUV.y-.5))-.5);
+        outgoingLight *= mix(1.-.78*treadDepth,1.,smoothstep(.055,.14,cut));
+        #include <opaque_fragment>`)
+  }
+  const tyres:T.Mesh[] = []
   const silver = new T.MeshPhongMaterial({color: 0xd7edff})
   const cube = new T.BoxGeometry()
   function box(mat: T.Material, x:number,y:number,z:number,w:number,h:number,d:number) {
@@ -78,9 +97,13 @@ export function makeCar(reflections: (shader:T.WebGLProgramParametersWithUniform
     [1.98,.658,.806,.746],[2.075,.658,.849,.827]],blue)
   box(blue,0,.875,2.08,1.32,.033,.18).rotation.x = -.49
   box(trim,0,.924,2.156,1.32,.014,.026)
-  box(new T.MeshBasicMaterial({color:0xff3422}),0,.29,2.18,.125,.15,.035)
+  const rainLight = new T.MeshBasicMaterial({color:0xff3422})
+  box(rainLight,0,.29,2.18,.125,.15,.035)
+  const wingLights = [-1,1].map(side=>box(rainLight,.66*side,.75,2.18,.063,.27,.03))
 
-  const wheels: T.Group[] = []
+  const suspension: {
+    wheel:T.Group, arms:T.Mesh[], tread:number, displacement:number, velocity:number
+  }[] = []
   for (const side of [-1,1]) {
     box(blue,side*.66,.746,1.98,.028,.375,.39)
     box(carbon,side*.24,.5,1.96,.055,.53,.12)
@@ -94,9 +117,26 @@ export function makeCar(reflections: (shader:T.WebGLProgramParametersWithUniform
       const wheel = new T.Group()
       const width = z > 0 ? .36 : .30
       wheel.position.set(.755*side,.35,z)
-      const tire = new T.Mesh(new T.CylinderGeometry(.35,.35,width,32),rubber)
-      tire.rotation.z = Math.PI/2
-      wheel.add(tire)
+      const profile = [new T.Vector2(0,-width/2),new T.Vector2(.34,-width/2)]
+      for(const channel of [-.29,0,.29]) {
+        for(const [offset,radius] of [[-.042,.35],[-.031,.315],[.031,.315],[.042,.35]]) {
+          profile.push(new T.Vector2(radius,(channel+offset)*width))
+        }
+      }
+      profile.push(new T.Vector2(.34,width/2),new T.Vector2(0,width/2))
+      const grooved = new T.LatheGeometry(profile,64)
+      const slick = new T.LatheGeometry(profile.map(p=>
+        new T.Vector2(p.x===.315 ? .35 : p.x,p.y)),64)
+      slick.morphAttributes.position=[grooved.attributes.position]
+      slick.morphAttributes.normal=[grooved.attributes.normal]
+      const tyre = new T.Mesh(slick,wetRubber)
+      tyre.rotation.z = Math.PI/2
+      wheel.add(tyre)
+      tyres.push(tyre)
+      const ring = new T.Mesh(new T.TorusGeometry(.311,.021,8,40),stripe)
+      ring.rotation.y = Math.PI/2
+      ring.position.x = side*width/2
+      wheel.add(ring)
       const rim = new T.Mesh(new T.TorusGeometry(.245,.012,6,24),silver)
       rim.rotation.y = Math.PI/2
       rim.position.x = side*width/2
@@ -108,11 +148,13 @@ export function makeCar(reflections: (shader:T.WebGLProgramParametersWithUniform
         spoke.rotation.x = i*Math.PI/5
         wheel.add(spoke)
       }
-      for (const angle of [-.38,.38]) {
-        box(carbon,.48*side,.31,z,.86,.055,.056).rotation.y = angle
-      }
-      wheels.push(wheel)
-      body.add(wheel)
+      const arms = [-.38,.38].map(angle=>{
+        const arm = box(carbon,.48*side,.31,z,.86,.055,.056)
+        arm.rotation.set(0,angle,0,'YZX')
+        return arm
+      })
+      suspension.push({wheel,arms,tread:wheel.position.x+side*width/2,displacement:0,velocity:0})
+      car.add(wheel)
     }
   }
   const shadow = new T.Mesh(new T.CircleGeometry(1,32),
@@ -120,6 +162,60 @@ export function makeCar(reflections: (shader:T.WebGLProgramParametersWithUniform
   shadow.rotation.x = -Math.PI/2
   shadow.scale.set(1.03,2.64,1)
   shadow.position.y=.023
-  body.add(shadow)
-  return {body,wheels}
+  car.add(shadow)
+
+  const contact = new T.Vector3()
+  const lateral = new T.Vector3()
+  const dimRed = new T.Color(0x640710)
+  function setWeather(rain:number,flash:number) {
+    tread.value=rain
+    stripe.color.setHex(0xf0f4fc).lerp(wetBlue,rain)
+    tyres.forEach(mesh=>mesh.morphTargetInfluences![0]=rain)
+    wingLights.forEach(mesh=>mesh.scale.y=.27*rain)
+    rainLight.color.setHex(0xff3422).lerp(dimRed,rain)
+    rainLight.color.r += flash*2
+  }
+  // Keep the shadow and the wheel hubs independent of sprung chassis motion.
+  function updateSuspension(station:number,travel:number,dt:number,rain:number) {
+    const steps = Math.max(1,Math.ceil(dt*180))
+    const h = dt/steps
+    for(let i=1;i<=steps;i++) {
+      const s = advance(station,travel*(i/steps-1),rain)
+      const center = positionAt(s,rain)
+      const forward = carHeading(s,rain)
+      lateral.set(-forward.z,0,forward.x)
+      let heave = 0, pitch = 0, roll = 0
+      for(const spring of suspension) {
+        const hub = spring.wheel.position
+        contact.copy(center).addScaledVector(forward,-hub.z).addScaledVector(lateral,spring.tread)
+        const lift = wheelLift(s,contact)
+        hub.y = .35+lift
+        // Damped spring at each corner, integrated in small time steps so
+        // front and rear impacts remain separated even on a slow frame.
+        spring.velocity += (660*(lift-spring.displacement)-19*spring.velocity)*h
+        spring.displacement += spring.velocity*h
+        heave += spring.displacement/4
+        pitch -= spring.displacement/(4*hub.z)
+        roll += spring.displacement/(4*hub.x)
+      }
+      body.position.y = heave
+      body.rotation.set(pitch,0,roll)
+    }
+    // Aero load compresses both axles as speed builds on the straights.
+    body.position.y -= .032*(speedAt(station,rain)/90)**2
+    let impact = 0
+    for(const {wheel,arms} of suspension) {
+      wheel.rotation.x -= travel/.35
+      const hub = wheel.position
+      const ride = body.position.y + hub.x*body.rotation.z - hub.z*body.rotation.x
+      const compression = hub.y-.35-ride
+      impact = Math.max(impact,compression)
+      for(const arm of arms) {
+        arm.position.y = .31+compression/2
+        arm.rotation.z = Math.sign(hub.x)*Math.atan2(compression,.86)
+      }
+    }
+    return impact
+  }
+  return {car,updateSuspension,setWeather}
 }

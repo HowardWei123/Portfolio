@@ -9,12 +9,13 @@ const layout: [number,number,number,('esses'|'kink')?][] = [
   [485,-455,78,'esses'], [378,-600,108,'esses'], [485,-755,118,'esses'], [418,-918,120,'esses'],
   // Long waterfront sweep and a flat-out change of direction.
   [570,-1135,149], [790,-1065,148], [854,-870,175], [803,-684,190],
-  // A second set of faster esses on the approach to the strip.
-  [942,-452,80,'esses'], [845,-302,115,'esses'], [923,-165,135,'esses'], [891,0,160,'esses'],
-  // From the last left, stay flat through the kink before the tight right.
-  [1150,408,510,'kink'], [1310,980,65], [920,780,122],
-  // Return to the original strip and hairpin.
-  [1080,330,90], [943,270,78], [-53,270,15], [75,162,46], [0,95,58],
+  // A second set of faster esses on the approach to the crossover.
+  [942,-452,80,'esses'], [845,-302,115,'esses'], [923,-165,135,'esses'], [891,0,150,'esses'],
+  // Suzuka-style figure-8 crossover shifted +360 m south so the start/finish
+  // straight spans ~616 m (safe Straight Mode & overtaking zone into T1).
+  [420,1120,34], [650,1300,56], [820,1170,48], [990,1350,52],
+  [1240,1220,65], [1120,960,62], [1310,790,44], [1140,630,58],
+  [-53,630,15], [75,522,46], [0,455,58],
 ]
 const vertices = layout.map(([x,z]) => new T.Vector3(x,0,z))
 const up = new T.Vector3(0,1,0)
@@ -41,8 +42,8 @@ const sections = corners.map((corner,i) => {
 })
 export const length = total
 const kinkIndex = layout.findIndex(c=>c[3]==='kink')
-const runStart = sections[kinkIndex-1].exit
-const runEnd = sections[kinkIndex+1].entry
+const runStart = kinkIndex>=0 ? sections[kinkIndex-1].exit : -1
+const runEnd = kinkIndex>=0 ? sections[kinkIndex+1].entry : -1
 export const wrap = (s:number) => (s/length%1+1)%1
 function sample(s:number) {
   const station = (s%length+length)%length
@@ -50,25 +51,74 @@ function sample(s:number) {
   const offset = station-section.entry
   return {section,offset,angle:section.sign*Math.max(0,offset)/section.radius}
 }
-// Keep the waterfront bay section flat at y = 0 while adding gentle, smooth
-// rolling elevation changes elsewhere (max ~8 m high, < 3% grade).
-const shoreStart = 1540, shoreEnd = 2280
+function sampleXZ(s:number) {
+  const {section:c,offset,angle} = sample(s)
+  if (offset<=0) return c.start.clone().addScaledVector(c.incoming,offset)
+  return c.start.clone().sub(c.center).applyAxisAngle(up,angle).add(c.center)
+}
+// Locate the exact Suzuka-style figure-8 crossover between the two straight sections.
+const overSec = sections[16], underSec = sections[24]
+const segDist = (a:T.Vector3,b:T.Vector3,c:T.Vector3,d:T.Vector3) => {
+  const r = b.clone().sub(a), q = d.clone().sub(c)
+  const den = r.x*q.z-r.z*q.x
+  if (Math.abs(den)<1e-6) return null
+  const u = ((c.x-a.x)*q.z-(c.z-a.z)*q.x)/den
+  const v = ((c.x-a.x)*r.z-(c.z-a.z)*r.x)/den
+  if (u<0 || u>1 || v<0 || v>1) return null
+  return {u,v,p:a.clone().addScaledVector(r,u)}
+}
+const crossHit = segDist(
+  sampleXZ(overSec.entry-overSec.straight),overSec.start,
+  sampleXZ(underSec.entry-underSec.straight),underSec.start,
+)
+export const crossover = crossHit ? {
+  over: overSec.entry-overSec.straight+crossHit.u*overSec.straight,
+  under: underSec.entry-underSec.straight+crossHit.v*underSec.straight,
+  x: crossHit.p.x,
+  z: crossHit.p.z,
+  height: 8.2,
+} : {over:3330,under:5316,x:722,z:270,height:8.2}
+const wrapDist = (a:number,b:number) => {
+  const d = Math.abs((a-b)%length)
+  return Math.min(d,length-d)
+}
+
+// Keep the waterfront bay section and lower crossover straight flat at y = 0,
+// transition smoothly onto and off the Suzuka crossover bridge with zero
+// dip/crest kinks, and add gentle rolling hills elsewhere.
+const shoreStart = 1900, shoreEnd = 2640
 export function elevation(s:number) {
   const u = (s%length+length)%length
   const theta = u*2*Math.PI/length
   const coastDist = u<shoreStart ? shoreStart-u : u>shoreEnd ? u-shoreEnd : 0
   const wrapCoast = Math.min(coastDist, u<shoreStart ? u+length-shoreEnd : length-u+shoreStart)
   const coastMask = T.MathUtils.smoothstep(wrapCoast,0,220)
-  // Also keep the fixed landmarks (start/finish, hotel, globe, wheel) near level ground.
-  const startDist = Math.min(u, length-u)
-  const startMask = T.MathUtils.smoothstep(startDist,40,260)
-  const hill = 4.2*(.5-.5*Math.cos(3*theta+.4))
-    + 2.6*(.5+.5*Math.sin(4*theta-.8))
-    + 1.6*(.5-.5*Math.cos(5*theta+1.1))
-  return hill*coastMask*startMask
+  const startMask = T.MathUtils.smoothstep(Math.min(u,length-u),120,380)
+  const underMask = T.MathUtils.smoothstep(wrapDist(u,crossover.under),45,210)
+  const hill = (4.0*(.5-.5*Math.cos(3*theta+.4))
+    + 2.4*(.5+.5*Math.sin(4*theta-.8))
+    + 1.4*(.5-.5*Math.cos(5*theta+1.1)))*coastMask*startMask*underMask
+  const dOver = wrapDist(u,crossover.over)
+  // Single C²-smooth transition from surrounding elevation directly to the
+  // bridge height so the car glides over with zero trough dip or bounce.
+  const overBlend = 1 - T.MathUtils.smootherstep(dOver,0,310)
+  return T.MathUtils.lerp(hill,crossover.height,overBlend)
 }
+// Export exact hairpin arc geometry so roundabout islands and radiating
+// city streets align concentrically with the track to zero error.
+export const hairpins = [sections[0],sections[24]].map(sec => ({
+  cx: sec.center.x,
+  cz: sec.center.z,
+  radius: sec.radius,
+  sign: sec.sign,
+  entry: sec.entry,
+  exit: sec.exit,
+  incoming: sec.incoming.clone(),
+  outgoing: sec.outgoing.clone(),
+  y: elevation((sec.entry+sec.exit)/2),
+}))
 export function pitchAt(s:number) {
-  return Math.atan2(elevation(s+3)-elevation(s-3),6)
+  return Math.atan2(elevation(s+6)-elevation(s-6),12)
 }
 export function point(s:number) {
   const {section:c,offset,angle} = sample(s)
@@ -145,10 +195,10 @@ const sweeperChain = new Int8Array(samples)
 }
 
 // Solve a smooth minimum-curvature racing line across the entire closed lap at
-// once. In the dry, tyres may ride over painted kerbs (up to ±6.15 m) where it
-// opens corners and carries speed; in the wet the car stays well clear (±4.2 m).
+// once. In the dry, tyres may ride onto painted kerbs where walls open up while
+// staying clear of bare walls (±5.82 m); in the wet the car stays well clear (±4.2 m).
 function buildRacingLine(wet:boolean) {
-  const limit = wet ? 4.2 : 6.15
+  const limit = wet ? 4.2 : 5.82
   const x = new Float64Array(samples)
   const centers = Array.from({length:samples},(_,i)=>point(i*step))
   const normals = Array.from({length:samples},(_,i)=>right(i*step))
@@ -296,7 +346,8 @@ function buildProfile(
 
   // Estimate curvature along the tyre path, including turn-in before the road
   // itself bends. The same grip has to cover steering and longitudinal load.
-  const topSpeed = T.MathUtils.lerp(325,290,moisture)/3.6
+  const baseTopSpeed = T.MathUtils.lerp(325,290,moisture)/3.6
+  const straightTopSpeed = T.MathUtils.lerp(345,295,moisture)/3.6
   // Leave a small margin for changes in curvature between samples.
   const usableGrip = .97
   const grip = T.MathUtils.lerp(18.8,12,moisture)*usableGrip
@@ -305,12 +356,25 @@ function buildProfile(
     const s = i*speedStep
     return carHeading(advance(s,-2)).angleTo(carHeading(advance(s,2)))/4
   })
+  const longStraightAt = (s:number) => {
+    if (kinkIndex>=0 && s>=runStart && s<=runEnd) {
+      return T.MathUtils.smoothstep(s-runStart,40,140)*T.MathUtils.smoothstep(runEnd-s,185,260)
+    }
+    const {section,offset} = sample(s)
+    if (offset>=0 || section.straight<400) return 0
+    return T.MathUtils.smoothstep(section.straight+offset,40,140)*T.MathUtils.smoothstep(-offset,185,260)
+  }
+  const aeroOpen = Array.from({length:speedSamples},(_,i) =>
+    moisture<.75 ? longStraightAt(i*speedStep)*(1-T.MathUtils.smoothstep(moisture,.25,.75)) : 0)
   function remainingGrip(i:number,speed:number) {
     const total = grip + downforce*speed**2
     const lateral = pathCurvature[i]*speed**2
     return Math.sqrt(Math.max(0,total**2-lateral**2))
   }
-  const speeds = pathCurvature.map(k => Math.sqrt(grip/Math.max(k-downforce,grip/topSpeed**2)))
+  const speeds = pathCurvature.map((k,i) => {
+    const cap = T.MathUtils.lerp(baseTopSpeed,straightTopSpeed,aeroOpen[i])
+    return Math.sqrt(grip/Math.max(k-downforce,grip/cap**2))
+  })
 
   // Trail brake through turn-in. Peak steering on the driven line can precede
   // the inside kerb, so use it as the handover from braking to acceleration.
@@ -332,7 +396,8 @@ function buildProfile(
   const powerPerKg = T.MathUtils.lerp(920,725,moisture)
   const braking = T.MathUtils.lerp(1,.775,moisture)
   const driveCap = T.MathUtils.lerp(13,8.5,moisture)
-  const drag = powerPerKg/topSpeed**3
+  const baseDrag = powerPerKg/baseTopSpeed**3
+  const straightDrag = powerPerKg/straightTopSpeed**3
   // Work back from the grip limit to find the last viable braking point.
   // Keep a single braking zone for linked turns, then accelerate as soon as
   // steering frees up grip.
@@ -357,6 +422,7 @@ function buildProfile(
       const prev = (i+speedSamples-1)%speedSamples
       const v = speeds[prev]
       // Specific power (W/kg) divided by speed gives acceleration before drag.
+      const drag = T.MathUtils.lerp(baseDrag,straightDrag,aeroOpen[prev])
       const drive = Math.min(driveCap,powerPerKg/v) - drag*v**2
       // Include steering release over this interval so throttle can start
       // immediately even when all grip was lateral at the preceding sample.
@@ -475,6 +541,27 @@ export function sweeperLoad(s:number,speed:number,moisture:number) {
   return T.MathUtils.smoothstep(speed,55,77)*T.MathUtils.smoothstep(k*speed*speed,12,36)
 }
 
+// 2026 active straight-line aero (X-Mode): opens only on the two long straights
+// when not braking for the upcoming turn and closed in heavy rain.
+export function straightAero(s:number,rain=0) {
+  if (rain>=.75) return 0
+  const u = (s%length+length)%length
+  let long = 0
+  if (kinkIndex>=0 && u>=runStart && u<=runEnd) {
+    long = T.MathUtils.smoothstep(u-runStart,40,120)*T.MathUtils.smoothstep(runEnd-u,205,275)
+  } else {
+    const {section,offset} = sample(u)
+    if (offset<0 && section.straight>=400) {
+      long = T.MathUtils.smoothstep(section.straight+offset,40,120)*T.MathUtils.smoothstep(-offset,205,275)
+    }
+  }
+  if (!long) return 0
+  // Immediately close into high-downforce mode as braking approaches (no flutter).
+  const vNow = speedAt(u,rain)
+  if (speedAt(u+10,rain) < vNow - .05 || speedAt(u+35,rain) < vNow - .25) return 0
+  return long*(1-T.MathUtils.smoothstep(rain,.25,.75))
+}
+
 // Kerbs follow the driven apex, not the midpoint of the road arc. On the
 // opposite side reserve short runs for braking and tracking out on exit.
 export const kerbZones = sections.flatMap((c,j) => {
@@ -505,7 +592,7 @@ export const kerbZones = sections.flatMap((c,j) => {
 
 const turns = curvature.map((_,i)=>Math.tanh(3.2*smoothBend(i,16)))
 export function straightWeight(station:number) {
-  if(station>=runStart && station<=runEnd) {
+  if(kinkIndex>=0 && station>=runStart && station<=runEnd) {
     return T.MathUtils.smoothstep(station-runStart,0,145) *
       T.MathUtils.smoothstep(runEnd-station,25,160)
   }

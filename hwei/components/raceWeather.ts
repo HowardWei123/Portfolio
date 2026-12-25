@@ -178,10 +178,10 @@ export function createWeather(scene:T.Scene) {
     const bumps = .68*straightWeight(station)*T.MathUtils.smoothstep(speed,68,87)
     const loadedTurn = sweeperLoad(station,speed,carWet)
     const floor = .01*T.MathUtils.smoothstep(speed,42,74)
-    const rate = (1.1*(scrape*(1+.6*loadedTurn)+bumps+1.05*loadedTurn)+floor)*(1-.7*wetAvg)
+    const rate = (1.1*(scrape*(1+.6*loadedTurn)+bumps)+2.75*loadedTurn+floor)*(1-.7*wetAvg)
     if(cooldown<=0 && Math.random()<1-Math.exp(-rate*dt)) {
       burst=.065+Math.random()*.21
-      cooldown=.8+Math.random()**1.5*5.6
+      cooldown=T.MathUtils.lerp(.8+Math.random()**1.5*5.6,.35+Math.random()**1.5*2.1,loadedTurn)
       sparkRate=95+Math.random()*245
       embers=0
     }

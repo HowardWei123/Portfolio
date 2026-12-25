@@ -89,14 +89,36 @@ export function makeCar(reflections: (shader:T.WebGLProgramParametersWithUniform
   body.add(halo)
   box(carbon,0,.66,-.6,.05,.24,.05)
   box(blue,0,.13,-2.53,1.76,.05,.39)
-  box(trim,0,.18,-2.41,1.73,.026,.145).rotation.x = -.22
-  box(blue,0,.22,-2.31,1.65,.027,.12).rotation.x = -.32
+  // Front wing active aero flaps hinged at the mainplane trailing edge;
+  // in Straight Mode they drop flat to shed front downforce and drag.
+  const frontFlap = new T.Group()
+  frontFlap.position.set(0,.145,-2.48)
+  const fw1 = new T.Mesh(cube,trim)
+  fw1.position.set(0,.035,.07)
+  fw1.scale.set(1.73,.026,.145)
+  fw1.rotation.x = -.22
+  const fw2 = new T.Mesh(cube,blue)
+  fw2.position.set(0,.075,.17)
+  fw2.scale.set(1.65,.027,.12)
+  fw2.rotation.x = -.32
+  frontFlap.add(fw1,fw2)
+  body.add(frontFlap)
   box(carbon,0,.174,1.94,1.13,.095,.46).rotation.x = -.2
-  // A cambered main plane and separated upper flap span the rear endplates.
+  // A cambered main plane and separated active upper flap span the rear endplates.
   shell([[1.78,.658,.777,.752],[1.86,.658,.787,.722],
     [1.98,.658,.806,.746],[2.075,.658,.849,.827]],blue)
-  box(blue,0,.875,2.08,1.32,.033,.18).rotation.x = -.49
-  box(trim,0,.924,2.156,1.32,.014,.026)
+  // Rear wing upper flap hinged near the trailing edge like the 2026 RB22;
+  // in Straight Mode it rotates upward/open to flatten the profile and cut drag.
+  const rearFlap = new T.Group()
+  rearFlap.position.set(0,.924,2.156)
+  const rwMain = new T.Mesh(cube,blue)
+  rwMain.position.set(0,-.049,-.076)
+  rwMain.scale.set(1.32,.033,.18)
+  rwMain.rotation.x = -.49
+  const rwTrim = new T.Mesh(cube,trim)
+  rwTrim.scale.set(1.32,.014,.026)
+  rearFlap.add(rwMain,rwTrim)
+  body.add(rearFlap)
   const rainLight = new T.MeshBasicMaterial({color:0xff3422})
   box(rainLight,0,.29,2.18,.125,.15,.035)
   const wingLights = [-1,1].map(side=>box(rainLight,.66*side,.75,2.18,.063,.27,.03))
@@ -217,5 +239,12 @@ export function makeCar(reflections: (shader:T.WebGLProgramParametersWithUniform
     }
     return impact
   }
-  return {car,updateSuspension,setWeather}
+  let aeroState = 0
+  function setAero(target:number,dt:number) {
+    aeroState = dt>0 ? T.MathUtils.damp(aeroState,target,10,dt) : target
+    // Rear flap flips upward/open (+X rotation lifts its leading edge); front flaps drop flat.
+    rearFlap.rotation.x = .64*aeroState
+    frontFlap.rotation.x = .29*aeroState
+  }
+  return {car,updateSuspension,setWeather,setAero}
 }

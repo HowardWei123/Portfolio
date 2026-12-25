@@ -1,7 +1,7 @@
 import * as T from 'three'
 import { makeCar } from './raceCar'
 
-import {length,point,right,at,heading,positionAt,carHeading,speedAt,advance,pitchAt,straightAero,crossover,hairpins} from './raceRoute'
+import {length,point,right,at,heading,positionAt,carHeading,speedAt,advance,pitchAt,straightAero,crossover,hairpins,roadHalfAt,laneWidth,segLanesAt} from './raceRoute'
 import {makeKerbs,wallDistance} from './raceKerbs'
 import { createSky } from './raceSky'
 
@@ -28,17 +28,23 @@ export function createCircuit(canvas: HTMLCanvasElement) {
   scene.add(car)
 
   const underpasses = [990,3280]
-  const overpasses = [240,1680,5540]
   const nearSpan = (s:number,center:number,pad:number) =>
     Math.min(Math.abs(s-center),length-Math.abs(s-center))<pad
   const nearUnderpass = (s:number,pad=16) =>
-    underpasses.some(u=>nearSpan(s,u,pad)) || nearSpan(s,crossover.over,34)
+    underpasses.some(u=>nearSpan(s,u,pad)) || nearSpan(s,crossover.over,34) || nearSpan(s,crossover.under,65)
   const grass = new T.MeshBasicMaterial({vertexColors:true})
   const {asphalt} = lighting
   const paint = new T.MeshBasicMaterial({color:0xe9f6ff})
   const blue = new T.MeshBasicMaterial({color:0x205fc0})
   const steel = new T.MeshBasicMaterial({color:0x354560})
   const concrete = new T.MeshPhongMaterial({color:0x778392,shininess:12})
+  const plazaMat = new T.MeshPhongMaterial({color:0xaab4c0,shininess:6})
+  const plazaCurbMat = new T.MeshBasicMaterial({color:0x84909e})
+  const walkwayMat = new T.MeshPhongMaterial({color:0xb2bcc8,shininess:5,side:T.DoubleSide})
+  const archColors = [0x2b74d6, 0x1e9b93, 0xd85370]
+  const archMats = archColors.map(hex=>new T.MeshPhongMaterial({color:hex,shininess:28}))
+  const archSoftColors = [0x6fbfff, 0x5de0cc, 0xff93ad]
+  const archSoftMats = archSoftColors.map(hex=>new T.MeshBasicMaterial({color:hex}))
   const islandGrass = new T.MeshBasicMaterial({color:0x3e8855})
   const lamp = new T.MeshBasicMaterial()
   const segments = Math.ceil(length/4)*2
@@ -46,20 +52,49 @@ export function createCircuit(canvas: HTMLCanvasElement) {
     const s = length*i/segments
     return {center:point(s),normal:right(s)}
   })
-  // Track surface strips follow road elevation.
+  // Spatial hash grid for O(1) track-station proximity queries (massive load speedup).
+  const gridCell = 32
+  const gridKey = (cx:number,cz:number) => ((cx+256)<<10) | ((cz+256)&1023)
+  const stationGrid = new Map<number,number[]>()
+  for (let i=0;i<stations.length;i++) {
+    const c = stations[i].center
+    const k = gridKey(Math.floor(c.x/gridCell),Math.floor(c.z/gridCell))
+    let bucket = stationGrid.get(k)
+    if (!bucket) { bucket = []; stationGrid.set(k,bucket) }
+    bucket.push(i)
+  }
+  const nearStations = (x:number,z:number,radius:number,fn:(i:number)=>boolean|void) => {
+    const span = Math.ceil(radius/gridCell)
+    const cx0 = Math.floor(x/gridCell), cz0 = Math.floor(z/gridCell)
+    for (let dx=-span;dx<=span;dx++) {
+      for (let dz=-span;dz<=span;dz++) {
+        const bucket = stationGrid.get(gridKey(cx0+dx,cz0+dz))
+        if (!bucket) continue
+        for (let b=0;b<bucket.length;b++) {
+          if (fn(bucket[b])===false) return false
+        }
+      }
+    }
+    return true
+  }
+  // Track surface strips follow road elevation and smooth changing lane widths.
   function strip(a:number,b:number,material:T.Material,y:number,from=0,to=length,flat=false) {
     const vertices:number[] = [], triangles:number[] = []
     const lineOffsets:number[] = []
     const roadUVs:number[] = []
+    const trackEdges:number[] = []
     stations.forEach(({center,normal},i)=>{
       const s = i*length/segments
+      const edge = roadHalfAt(s)
       const line = material===asphalt ? positionAt(s,0).sub(center).dot(normal) : 0
       const baseY = flat ? y : center.y+y
-      for (const offset of [a,b]) {
+      const offsets = material===asphalt ? [-(edge+1.65), edge+1.65] : [a,b]
+      for (const offset of offsets) {
         vertices.push(center.x+normal.x*offset,baseY,center.z+normal.z*offset)
         if(material===asphalt) {
           lineOffsets.push(offset-line)
           roadUVs.push(s,offset)
+          trackEdges.push(edge)
         }
       }
       if (!i || s < from || s > to) return
@@ -70,29 +105,44 @@ export function createCircuit(canvas: HTMLCanvasElement) {
     geometry.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
     if(lineOffsets.length) geometry.setAttribute('lineOffset',new T.Float32BufferAttribute(lineOffsets,1))
     if(roadUVs.length) geometry.setAttribute('roadUV',new T.Float32BufferAttribute(roadUVs,2))
+    if(trackEdges.length) geometry.setAttribute('trackEdge',new T.Float32BufferAttribute(trackEdges,1))
     geometry.setIndex(triangles)
     scene.add(new T.Mesh(geometry,material))
   }
   strip(-8.15,8.15,asphalt,0)
+  // Helper checking whether a world point sits strictly outside all track barrier walls.
+  const outsideTrack = (x:number,z:number,pad=0) => nearStations(x,z,26,i=>{
+    const st = stations[i]
+    const dx = x-st.center.x, dz = z-st.center.z
+    const d2 = dx*dx+dz*dz
+    if (d2>26**2) return
+    const lat = dx*st.normal.x+dz*st.normal.z
+    const side = lat>=0 ? 1 : -1
+    const s = i*length/segments
+    const fwdX = st.normal.z, fwdZ = -st.normal.x
+    const along = Math.abs(dx*fwdX+dz*fwdZ)
+    if (along<2.8 && Math.abs(lat)<wallDistance(s,side)+pad) return false
+  })
   // Gently sloped verge/embankment connecting elevated track sections to ground.
   const groundAt = (offset:number,elev:number) => {
     const d = Math.abs(offset)
-    if (d<=8.1) return elev
+    if (d<=8.8) return elev
     if (d>=42) return 0
-    return elev*(1-(d-8.1)/(42-8.1))
+    return elev*(1-(d-8.8)/(42-8.8))
   }
-  const embankment = (inner:number,outer:number) => {
+  const embankment = (sideSign:number,outer:number) => {
     const vertices:number[] = [], triangles:number[] = [], colors:number[] = []
     stations.forEach(({center,normal},i)=>{
+      const s = i*length/segments
+      const inner = sideSign*(roadHalfAt(s)+1.58)
       vertices.push(center.x+normal.x*inner,center.y-.045,center.z+normal.z*inner)
       vertices.push(center.x+normal.x*outer,-.042,center.z+normal.z*outer)
       colors.push(.72,1.04,.68, .82,1.12,.76)
       if (!i) return
-      const s = i*length/segments
       // Leave open gaps beneath elevated track viaduct underpasses.
       if (nearUnderpass(s,15)) return
       const j = i*2
-      if (outer>inner) triangles.push(j-2,j-1,j,j,j-1,j+1)
+      if (sideSign>0) triangles.push(j-2,j-1,j,j,j-1,j+1)
       else triangles.push(j-2,j,j-1,j-1,j,j+1)
     })
     const geometry = new T.BufferGeometry()
@@ -101,14 +151,14 @@ export function createCircuit(canvas: HTMLCanvasElement) {
     geometry.setIndex(triangles)
     scene.add(new T.Mesh(geometry,grass))
   }
-  embankment(8.1,42)
-  embankment(-8.1,-42)
+  embankment(1,42)
+  embankment(-1,-42)
   scene.add(makeKerbs(paint,blue))
 
   // Reserve the complete shoreline, including the end caps. The water and
   // footprint tests use the same cross sections, not a building's nearest bend.
   const shore = {start:1900,end:2640,inner:15,outer:125}
-  strip(-shore.outer,-shore.inner,city.water,-.01,shore.start,shore.end,true)
+  strip(-shore.outer,-shore.inner,city.water,-.006,shore.start,shore.end,true)
   const waterLines = stations.flatMap(({center,normal},i)=>{
     const s = i*length/segments
     if (s<shore.start-2 || s>shore.end+2) return []
@@ -155,8 +205,12 @@ export function createCircuit(canvas: HTMLCanvasElement) {
   const treeSites:T.Vector3[] = []
   const vergeMat = new T.MeshBasicMaterial({color:0x3e8855,side:T.DoubleSide})
   const vergeVertices:number[] = [], vergeIndices:number[] = []
-  const clearPos = (pos:T.Vector3,r:number) =>
-    stations.every(({center}) => center.distanceToSquared(pos) > r*r)
+  const clearPos = (pos:T.Vector3,r:number) => {
+    const r2 = r*r
+    return nearStations(pos.x,pos.z,r,i=>{
+      if (stations[i].center.distanceToSquared(pos) <= r2) return false
+    })
+  }
   const nearLandmark = (pos:T.Vector3,pad=0) =>
     (Math.abs(pos.x-111)<38+pad && Math.abs(pos.z-687)<38+pad)
     || (Math.abs(pos.x-243)<69+pad && Math.abs(pos.z+222)<24+pad)
@@ -211,14 +265,8 @@ export function createCircuit(canvas: HTMLCanvasElement) {
     wheel.add(leg)
   }
   scene.add(wheel)
-  // Elevated pedestrian crossings.
-  for (const s of [82,417,length-400]) {
-    for (const side of [-1,1]) block(steel,s,side*16,5,1,10,4)
-    block(steel,s,0,9,35,2.6,4)
-    block(city.cyan,s,0,8,35,.18,4.1)
-    block(city.gold,s,0,10,35,.18,4.1)
-    for(let x=-16;x<=16;x+=2) block(paint,s,x,9,.14,2,4.1)
-  }
+  // Pedestrian arches are built after terrain/groundHeight are ready so every
+  // pier anchors solidly into the real ground and welds directly into the deck.
   const towerSites:{p:T.Vector3,r:number}[] = []
   const cap = new T.MeshPhongMaterial({color:0xb6cce0,shininess:40})
   const base = new T.MeshPhongMaterial({color:0x223c60})
@@ -241,8 +289,10 @@ export function createCircuit(canvas: HTMLCanvasElement) {
     map:fenceTex,transparent:true,opacity:.32,depthWrite:false,side:T.DoubleSide
   })
   const streetMat = new T.MeshBasicMaterial({color:0x6b7587,side:T.DoubleSide})
-  const streetLine = new T.MeshBasicMaterial({color:0xc9d7e6,transparent:true,opacity:.56,side:T.DoubleSide})
-  const streetAmber = new T.MeshBasicMaterial({color:0xd1b96d,transparent:true,opacity:.54,side:T.DoubleSide})
+  const streetLine = new T.MeshBasicMaterial({color:0xedf3fa,transparent:true,opacity:.88,side:T.DoubleSide})
+  const streetAmber = new T.MeshBasicMaterial({color:0xf2b92e,transparent:true,opacity:.90,side:T.DoubleSide})
+  const checkWhiteMat = new T.MeshBasicMaterial({color:0xffffff,side:T.DoubleSide})
+  const checkBlackMat = new T.MeshBasicMaterial({color:0x030406,side:T.DoubleSide})
   const streetVertices:number[] = [], streetIndices:number[] = []
   const dashVertices:number[] = [], dashIndices:number[] = []
   const amberVertices:number[] = [], amberIndices:number[] = []
@@ -261,7 +311,7 @@ export function createCircuit(canvas: HTMLCanvasElement) {
   type CityRoad = {
     ax:number, az:number, bx:number, bz:number,
     dx:number, dz:number, nx:number, nz:number,
-    len:number, halfW:number, isAmber:boolean,
+    len:number, halfW:number, isAmber:boolean, isBridge?:boolean,
   }
   const cityRoads:CityRoad[] = []
   const tmpPt = new T.Vector3()
@@ -310,23 +360,24 @@ export function createCircuit(canvas: HTMLCanvasElement) {
       }
       for (let d=4;d<len-4;d+=9) {
         const d1 = Math.min(len-2,d+3.4)
-        const offsets = isAmber ? [-halfW*.5,halfW*.5] : [-halfW*.35,0,halfW*.35]
-        for (const off of offsets) {
-          if (isAmber && halfW<5.5 && off!==0) continue
-          addQuad(
-            dashVertices,dashIndices,
-            new T.Vector3(ax+dx*d+nx*(off-.06),-.009,az+dz*d+nz*(off-.06)),
-            new T.Vector3(ax+dx*d+nx*(off+.06),-.009,az+dz*d+nz*(off+.06)),
-            new T.Vector3(ax+dx*d1+nx*(off+.06),-.009,az+dz*d1+nz*(off+.06)),
-            new T.Vector3(ax+dx*d1+nx*(off-.06),-.009,az+dz*d1+nz*(off-.06)),
-          )
+        for (let off=isAmber?laneWidth:laneWidth*.5; off<halfW-.6; off+=laneWidth) {
+          for (const sg of [-1,1]) {
+            const ox = sg*off
+            addQuad(
+              dashVertices,dashIndices,
+              new T.Vector3(ax+dx*d+nx*(ox-.055),-.009,az+dz*d+nz*(ox-.055)),
+              new T.Vector3(ax+dx*d+nx*(ox+.055),-.009,az+dz*d+nz*(ox+.055)),
+              new T.Vector3(ax+dx*d1+nx*(ox+.055),-.009,az+dz*d1+nz*(ox+.055)),
+              new T.Vector3(ax+dx*d1+nx*(ox-.055),-.009,az+dz*d1+nz*(ox-.055)),
+            )
+          }
         }
       }
       segStart = null
     }
     for (let t=-totalLen/2;t<=totalLen/2;t+=chunk) {
       tmpPt.set(cx+dx*t,0,cz+dz*t)
-      const ok = dry(tmpPt,halfW+2) && !nearLandmark(tmpPt,halfW+2)
+      const ok = dry(tmpPt,halfW+6) && !nearLandmark(tmpPt,halfW+2)
       if (ok && segStart===null) segStart = t
       else if (!ok) flush(t-chunk)
     }
@@ -360,7 +411,7 @@ export function createCircuit(canvas: HTMLCanvasElement) {
   const cityGlow = new T.MeshBasicMaterial({
     color:0xffd89c,transparent:true,depthWrite:false,blending:T.AdditiveBlending,opacity:0,
   })
-  const crossingRanges:{s:number,halfLen:number}[] = []
+  const crossingRanges:{s:number,halfLen:number,hasLeft:boolean,hasRight:boolean}[] = []
   const crossings:{px:number,pz:number,halfW:number}[] = []
   for (const rd of cityRoads) {
     for (let i=0;i<segments;i+=4) {
@@ -382,15 +433,25 @@ export function createCircuit(canvas: HTMLCanvasElement) {
         crossS = (crossS + (px-pt.x)*fwd.x + (pz-pt.z)*fwd.z + length) % length
       }
       const c = point(crossS)
-      if (c.y>1.2 || nearUnderpass(crossS,22)) continue
+      if (c.y>1.2 || nearUnderpass(crossS,24) || (crossS>=3460 && crossS<=4560) || (crossS>=134 && crossS<=324) || (crossS>=7388 && crossS<=7488) || crossS>=length-28 || crossS<=28) continue
       crossings.push({px,pz,halfW:rd.halfW})
       const boxHalf = Math.min(rd.halfW+3.5,10)
-      crossingRanges.push({s:crossS,halfLen:boxHalf})
+      const cEdge = roadHalfAt(crossS)
+      const cNorm = right(crossS)
+      const sideReach = (dirS:number) => {
+        for (const endS of [-1,1]) {
+          const sx = px+rd.dx*endS*20, sz = pz+rd.dz*endS*20
+          const proj = (sx-c.x)*cNorm.x + (sz-c.z)*cNorm.z
+          if (dirS*proj > cEdge+3) return true
+        }
+        return false
+      }
+      crossingRanges.push({s:crossS,halfLen:boxHalf,hasLeft:sideReach(-1),hasRight:sideReach(1)})
       const yMark = c.y+.016
       // Zebra crosswalks & stop bars aligned precisely to the refined crossing station.
       for (const sSide of [-1,1]) {
         const sc = (crossS + sSide*(boxHalf-1.2) + length) % length
-        for (let x=-5.6;x<=5.6;x+=1.0) {
+        for (let x=-(cEdge-.7);x<=cEdge-.7;x+=1.0) {
           addQuad(
             dashVertices,dashIndices,
             at(sc-.75,x-.22,.016),at(sc-.75,x+.22,.016),
@@ -400,20 +461,23 @@ export function createCircuit(canvas: HTMLCanvasElement) {
         const sb = (crossS + sSide*(boxHalf+1.1) + length) % length
         addQuad(
           dashVertices,dashIndices,
-          at(sb-.22,-6.0,.016),at(sb-.22,6.0,.016),
-          at(sb+.22,6.0,.016),at(sb+.22,-6.0,.016),
+          at(sb-.22,-(cEdge-.35),.016),at(sb-.22,cEdge-.35,.016),
+          at(sb+.22,cEdge-.35,.016),at(sb+.22,-(cEdge-.35),.016),
         )
       }
-      // Cross-street crosswalks & phase-locked continuation markings running under both walls.
+      // Cross-street crosswalks & phase-locked continuation markings strictly outside track walls.
       const dCross = (px-rd.ax)*rd.dx + (pz-rd.az)*rd.dz
+      const outsideQ = (x0:number,z0:number,x1:number,z1:number) =>
+        outsideTrack(x0,z0,.35) && outsideTrack(x1,z1,.35) && outsideTrack((x0+x1)*.5,(z0+z1)*.5,.35)
       for (const endS of [-1,1]) {
-        const bStart = 7.45
-        const bEnd = 26
+        const bStart = cEdge + 2.2
+        const bEnd = 28
         const ax = px+rd.dx*endS*bStart, az = pz+rd.dz*endS*bStart
         const bx = px+rd.dx*endS*bEnd, bz = pz+rd.dz*endS*bEnd
-        // Zebra stripes right outside each barrier wall.
+        // Zebra stripes strictly outside each barrier wall.
         for (let x=-rd.halfW+.7;x<=rd.halfW-.7;x+=1.05) {
-          const cxw = px+rd.dx*endS*8.9+rd.nx*x, czw = pz+rd.dz*endS*8.9+rd.nz*x
+          const cxw = px+rd.dx*endS*(cEdge+3.4)+rd.nx*x, czw = pz+rd.dz*endS*(cEdge+3.4)+rd.nz*x
+          if (!outsideTrack(cxw,czw,.6)) continue
           addQuad(
             dashVertices,dashIndices,
             new T.Vector3(cxw-rd.dx*.75-rd.nx*.22,yMark,czw-rd.dz*.75-rd.nz*.22),
@@ -423,70 +487,84 @@ export function createCircuit(canvas: HTMLCanvasElement) {
           )
         }
         // Stop bar outside each crosswalk.
-        const sxw = px+rd.dx*endS*10.7, szw = pz+rd.dz*endS*10.7
-        addQuad(
-          dashVertices,dashIndices,
-          new T.Vector3(sxw-rd.dx*.2-rd.nx*(rd.halfW-.35),yMark,szw-rd.dz*.2-rd.nz*(rd.halfW-.35)),
-          new T.Vector3(sxw-rd.dx*.2+rd.nx*(rd.halfW-.35),yMark,szw-rd.dz*.2+rd.nz*(rd.halfW-.35)),
-          new T.Vector3(sxw+rd.dx*.2+rd.nx*(rd.halfW-.35),yMark,szw+rd.dz*.2+rd.nz*(rd.halfW-.35)),
-          new T.Vector3(sxw+rd.dx*.2-rd.nx*(rd.halfW-.35),yMark,szw+rd.dz*.2-rd.nz*(rd.halfW-.35)),
-        )
-        // Cross-street center & edge lines continuing out into the city.
+        const sxw = px+rd.dx*endS*(cEdge+5.2), szw = pz+rd.dz*endS*(cEdge+5.2)
+        if (outsideQ(sxw-rd.nx*(rd.halfW-.35),szw-rd.nz*(rd.halfW-.35),sxw+rd.nx*(rd.halfW-.35),szw+rd.nz*(rd.halfW-.35))) {
+          addQuad(
+            dashVertices,dashIndices,
+            new T.Vector3(sxw-rd.dx*.2-rd.nx*(rd.halfW-.35),yMark,szw-rd.dz*.2-rd.nz*(rd.halfW-.35)),
+            new T.Vector3(sxw-rd.dx*.2+rd.nx*(rd.halfW-.35),yMark,szw-rd.dz*.2+rd.nz*(rd.halfW-.35)),
+            new T.Vector3(sxw+rd.dx*.2+rd.nx*(rd.halfW-.35),yMark,szw+rd.dz*.2+rd.nz*(rd.halfW-.35)),
+            new T.Vector3(sxw+rd.dx*.2-rd.nx*(rd.halfW-.35),yMark,szw+rd.dz*.2-rd.nz*(rd.halfW-.35)),
+          )
+        }
+        // Cross-street center & edge lines continuing out into the city (outside track walls only).
         if (rd.isAmber) {
           for (const off of [-.17,.17]) {
+            const x0 = ax+rd.dx*endS*3.8+rd.nx*off, z0 = az+rd.dz*endS*3.8+rd.nz*off
+            const x1 = bx+rd.nx*off, z1 = bz+rd.nz*off
+            if (!outsideQ(x0,z0,x1,z1)) continue
             addQuad(
               amberVertices,amberIndices,
-              new T.Vector3(ax+rd.dx*endS*3.8+rd.nx*(off-.055),yMark,az+rd.dz*endS*3.8+rd.nz*(off-.055)),
-              new T.Vector3(ax+rd.dx*endS*3.8+rd.nx*(off+.055),yMark,az+rd.dz*endS*3.8+rd.nz*(off+.055)),
-              new T.Vector3(bx+rd.nx*(off+.055),yMark,bz+rd.nz*(off+.055)),
-              new T.Vector3(bx+rd.nx*(off-.055),yMark,bz+rd.nz*(off-.055)),
+              new T.Vector3(x0-rd.nx*.055,yMark,z0-rd.nz*.055),
+              new T.Vector3(x0+rd.nx*.055,yMark,z0+rd.nz*.055),
+              new T.Vector3(x1+rd.nx*.055,yMark,z1+rd.nz*.055),
+              new T.Vector3(x1-rd.nx*.055,yMark,z1-rd.nz*.055),
             )
           }
         }
-        // Phase-locked dashed lane lines matching pushCityRoad's exact (4 + 9n) spacing.
-        const dashOffsets = rd.isAmber ? [-rd.halfW*.5,rd.halfW*.5] : [-rd.halfW*.35,0,rd.halfW*.35]
-        const segA = Math.min(dCross+endS*11.2, dCross+endS*bEnd)
-        const segB = Math.max(dCross+endS*11.2, dCross+endS*bEnd)
+        // Phase-locked dashed lane lines matching uniform 1.80 m lane spacing.
+        const segA = Math.min(dCross+endS*(cEdge+5.6), dCross+endS*bEnd)
+        const segB = Math.max(dCross+endS*(cEdge+5.6), dCross+endS*bEnd)
         const firstDash = 4 + Math.ceil((segA-4)/9)*9
         for (let d=firstDash; d<=segB; d+=9) {
           const d1 = Math.min(segB,d+3.4)
           if (d1-d<.4) continue
-          for (const off of dashOffsets) {
-            if (rd.isAmber && rd.halfW<5.5 && off!==0) continue
-            addQuad(
-              dashVertices,dashIndices,
-              new T.Vector3(rd.ax+rd.dx*d+rd.nx*(off-.06),yMark,rd.az+rd.dz*d+rd.nz*(off-.06)),
-              new T.Vector3(rd.ax+rd.dx*d+rd.nx*(off+.06),yMark,rd.az+rd.dz*d+rd.nz*(off+.06)),
-              new T.Vector3(rd.ax+rd.dx*d1+rd.nx*(off+.06),yMark,rd.az+rd.dz*d1+rd.nz*(off+.06)),
-              new T.Vector3(rd.ax+rd.dx*d1+rd.nx*(off-.06),yMark,rd.az+rd.dz*d1+rd.nz*(off-.06)),
-            )
+          for (let off=rd.isAmber?laneWidth:laneWidth*.5; off<rd.halfW-.6; off+=laneWidth) {
+            for (const sg of [-1,1]) {
+              const ox = sg*off
+              const x0 = rd.ax+rd.dx*d+rd.nx*ox, z0 = rd.az+rd.dz*d+rd.nz*ox
+              const x1 = rd.ax+rd.dx*d1+rd.nx*ox, z1 = rd.az+rd.dz*d1+rd.nz*ox
+              if (!outsideQ(x0,z0,x1,z1)) continue
+              addQuad(
+                dashVertices,dashIndices,
+                new T.Vector3(x0-rd.nx*.055,yMark,z0-rd.nz*.055),
+                new T.Vector3(x0+rd.nx*.055,yMark,z0+rd.nz*.055),
+                new T.Vector3(x1+rd.nx*.055,yMark,z1+rd.nz*.055),
+                new T.Vector3(x1-rd.nx*.055,yMark,z1-rd.nz*.055),
+              )
+            }
           }
         }
         for (const sideS of [-1,1]) {
           const eo = sideS*(rd.halfW-.35)
+          const x0 = ax+rd.nx*eo, z0 = az+rd.nz*eo
+          const x1 = bx+rd.nx*eo, z1 = bz+rd.nz*eo
+          if (!outsideQ(x0,z0,x1,z1)) continue
           addQuad(
             dashVertices,dashIndices,
-            new T.Vector3(ax+rd.nx*(eo-.065),yMark,az+rd.nz*(eo-.065)),
-            new T.Vector3(ax+rd.nx*(eo+.065),yMark,az+rd.nz*(eo+.065)),
-            new T.Vector3(bx+rd.nx*(eo+.065),yMark,bz+rd.nz*(eo+.065)),
-            new T.Vector3(bx+rd.nx*(eo-.065),yMark,bz+rd.nz*(eo-.065)),
+            new T.Vector3(x0-rd.nx*.065,yMark,z0-rd.nz*.065),
+            new T.Vector3(x0+rd.nx*.065,yMark,z0+rd.nz*.065),
+            new T.Vector3(x1+rd.nx*.065,yMark,z1+rd.nz*.065),
+            new T.Vector3(x1-rd.nx*.065,yMark,z1-rd.nz*.065),
           )
         }
       }
-      // Faint dotted guide lines inside the intersection box locked to mod(rs, 9.0)
-      // so the track's own dashed lanes continue seamlessly straight across.
+      // Faint dotted guide lines inside the intersection box locked to 1.80 m lane spacing.
       const iStart = crossS - boxHalf + 1.8
       const iEnd = crossS + boxHalf - 1.8
       const firstTrackDash = Math.ceil(iStart/9)*9
       for (let sd=firstTrackDash; sd<=iEnd; sd+=9) {
         const s1 = Math.min(iEnd, sd+3.0)
         if (s1-sd<.5) continue
-        for (const lx of [-3.25, 3.25]) {
-          addQuad(
-            dashVertices,dashIndices,
-            at(sd,lx-.05,.016),at(sd,lx+.05,.016),
-            at(s1,lx+.05,.016),at(s1,lx-.05,.016),
-          )
+        for (let lx=laneWidth; lx<cEdge-.5; lx+=laneWidth) {
+          for (const sg of [-1,1]) {
+            const ox = sg*lx
+            addQuad(
+              dashVertices,dashIndices,
+              at(sd,ox-.05,.016),at(sd,ox+.05,.016),
+              at(s1,ox+.05,.016),at(s1,ox-.05,.016),
+            )
+          }
         }
       }
       break
@@ -501,15 +579,20 @@ export function createCircuit(canvas: HTMLCanvasElement) {
     const deckW = 16.4, deckLen = 30
     // City street passing cleanly underneath the track viaduct.
     pushCityRoad(c.x,c.z,Math.atan2(n.z,n.x),240,6.2,true)
-    // Concrete viaduct deck slab & coping girders under the asphalt.
+    // Concrete viaduct deck slab & coping girders pitched cleanly underneath the asphalt.
+    const deckPitch = pitchAt(s)
     const deck = new T.Mesh(new T.BoxGeometry(deckW,.95,deckLen),concrete)
-    deck.position.set(c.x,c.y-.52,c.z)
+    deck.position.set(c.x,c.y-.62,c.z)
+    deck.rotation.order = 'YXZ'
     deck.rotation.y = heading(s)
+    deck.rotation.x = deckPitch
     scene.add(deck)
     for (const sideX of [-8.3,8.3]) {
       const beamG = new T.Mesh(new T.BoxGeometry(.45,1.25,deckLen+2),concrete)
-      beamG.position.set(c.x+n.x*sideX,c.y-.15,c.z+n.z*sideX)
+      beamG.position.set(c.x+n.x*sideX,c.y-.2,c.z+n.z*sideX)
+      beamG.rotation.order = 'YXZ'
       beamG.rotation.y = heading(s)
+      beamG.rotation.x = deckPitch
       scene.add(beamG)
     }
     // Concrete bridge piers flanking the underpass street (clear vertical headroom).
@@ -528,104 +611,27 @@ export function createCircuit(canvas: HTMLCanvasElement) {
     }
   }
 
-  // Build elevated road OVERPASSES on low, water-free sections with lane
-  // markings on top, railings, dimmer streetlamps, sloping ramps, and
-  // continuing ground-level city roads extending out both sides.
-  for (const s of overpasses) {
-    const c = point(s), n = right(s)
-    const spanW = 12.8, spanHalf = 19, rampLen = 58
-    const leftTest = new T.Vector3(c.x-n.x*55,0,c.z-n.z*55)
-    const rightTest = new T.Vector3(c.x+n.x*55,0,c.z+n.z*55)
-    if (!dry(leftTest,35) || !dry(rightTest,35)) continue
-    const deckY = c.y + 7.1
-    const ang = Math.atan2(n.z,n.x)
-    const bridge = new T.Group()
-    bridge.position.set(c.x,deckY,c.z)
-    bridge.rotation.y = heading(s)
-    bridge.add(new T.Mesh(new T.BoxGeometry(spanHalf*2,.95,spanW),concrete))
-    const roadTop = new T.Mesh(new T.BoxGeometry(spanHalf*2,.08,spanW-1.2),streetMat)
-    roadTop.position.y = .51
-    bridge.add(roadTop)
-    // Double amber centerline + dashed white edge lines on top of the bridge.
-    for (const dz of [-.17,.17]) {
-      const line = new T.Mesh(new T.BoxGeometry(spanHalf*2,.03,.11),streetAmber)
-      line.position.set(0,.56,dz)
-      bridge.add(line)
-    }
-    for (const dz of [-spanW/2+1.0,spanW/2-1.0]) {
-      const edge = new T.Mesh(new T.BoxGeometry(spanHalf*2,.03,.12),streetLine)
-      edge.position.set(0,.56,dz)
-      bridge.add(edge)
-    }
-    // Parapet walls & slim bridge rails + dimmer streetlamps.
-    for (const sideZ of [-spanW/2+.3,spanW/2-.3]) {
-      const parapet = new T.Mesh(new T.BoxGeometry(spanHalf*2,1.15,.55),concrete)
-      parapet.position.set(0,.9,sideZ)
-      bridge.add(parapet)
-      for (const lx of [-12,0,12]) {
-        const pole = new T.Mesh(new T.BoxGeometry(.14,4.2,.14),steel)
-        pole.position.set(lx,3.4,sideZ)
-        bridge.add(pole)
-        const head = new T.Mesh(new T.BoxGeometry(.7,.2,.35),cityLamp)
-        head.position.set(lx,5.5,sideZ*.88)
-        bridge.add(head)
-      }
-    }
-    // Bridge piers grounded neatly outside the catch fences.
-    for (const sideX of [-13.5,13.5]) {
-      const ph = deckY+.5
-      const pier = new T.Mesh(new T.BoxGeometry(1.5,ph,spanW-2.4),concrete)
-      pier.position.set(sideX,-ph/2,0)
-      bridge.add(pier)
-    }
-    // Sloping concrete approach ramps descending cleanly to ground level.
-    for (const dir of [-1,1]) {
-      const rSlope = Math.atan2(deckY,rampLen)
-      const rLen = Math.hypot(rampLen,deckY)
-      const ramp = new T.Mesh(new T.BoxGeometry(rLen,.95,spanW),concrete)
-      ramp.position.set(dir*(spanHalf+rampLen/2),deckY/2-.45,0)
-      ramp.rotation.z = -dir*rSlope
-      bridge.add(ramp)
-      const rampTop = new T.Mesh(new T.BoxGeometry(rLen,.08,spanW-1.2),streetMat)
-      rampTop.position.set(dir*(spanHalf+rampLen/2),deckY/2+.06,0)
-      rampTop.rotation.z = -dir*rSlope
-      bridge.add(rampTop)
-      for (const dz of [-.17,.17]) {
-        const rLine = new T.Mesh(new T.BoxGeometry(rLen,.03,.11),streetAmber)
-        rLine.position.set(dir*(spanHalf+rampLen/2),deckY/2+.11,dz)
-        rLine.rotation.z = -dir*rSlope
-        bridge.add(rLine)
-      }
-      // Continue the road straight out beyond each ramp so it connects to the city.
-      const extLen = 110
-      const extStart = spanHalf + rampLen + extLen/2
-      pushCityRoad(c.x+n.x*dir*extStart,c.z+n.z*dir*extStart,ang,extLen,spanW/2-.6,true)
-    }
-    scene.add(bridge)
-    // Reserve the bridge footprint so no trees/buildings poke through the ramps.
-    cityRoads.push({
-      ax:c.x-n.x*(spanHalf+rampLen),az:c.z-n.z*(spanHalf+rampLen),
-      bx:c.x+n.x*(spanHalf+rampLen),bz:c.z+n.z*(spanHalf+rampLen),
-      dx:Math.cos(ang),dz:Math.sin(ang),nx:-Math.sin(ang),nz:Math.cos(ang),
-      len:(spanHalf+rampLen)*2,halfW:spanW/2+2,isAmber:false,
-    })
-  }
-
   // Iconic Suzuka-style figure-8 crossover bridge: upper track sweeps over
   // the lower straight with concrete deck, side girders, and outer piers.
   {
     const cOver = point(crossover.over), nOver = right(crossover.over)
     const cUnder = point(crossover.under), nUnder = right(crossover.under)
-    const deckW = 16.6, deckLen = 68
+    const deckW = 18.8, deckLen = 68
     const deck = new T.Mesh(new T.BoxGeometry(deckW,.95,deckLen),concrete)
-    deck.position.set(cOver.x,cOver.y-.52,cOver.z)
+    deck.position.set(cOver.x,cOver.y-.62,cOver.z)
+    deck.rotation.order = 'YXZ'
     deck.rotation.y = heading(crossover.over)
+    deck.rotation.x = pitchAt(crossover.over)
     scene.add(deck)
-    for (const sideX of [-8.4,8.4]) {
+    for (const sideX of [-9.4,9.4]) {
       const girder = new T.Mesh(new T.BoxGeometry(.48,1.35,deckLen+2),concrete)
       girder.position.set(cOver.x+nOver.x*sideX,cOver.y-.18,cOver.z+nOver.z*sideX)
       girder.rotation.y = heading(crossover.over)
       scene.add(girder)
+      const fascia = new T.Mesh(new T.BoxGeometry(.16,.5,deckLen+2),archMats[0])
+      fascia.position.set(cOver.x+nOver.x*(sideX+Math.sign(sideX)*.26),cOver.y-.2,cOver.z+nOver.z*(sideX+Math.sign(sideX)*.26))
+      fascia.rotation.y = heading(crossover.over)
+      scene.add(fascia)
     }
     // Support piers positioned cleanly outside the lower track's barrier walls.
     const fUnder = new T.Vector3(nUnder.z,0,-nUnder.x)
@@ -676,11 +682,14 @@ export function createCircuit(canvas: HTMLCanvasElement) {
       )
       cityRoads.push({ax,az,bx,bz,dx:dir.x,dz:dir.z,nx,nz,len:stubLen,halfW:hw,isAmber:true})
       for (const off of [-.17,.17]) {
+        const ax0 = ax+nx*(off-.055), az0 = az+nz*(off-.055)
+        const bx0 = bx+nx*(off+.055), bz0 = bz+nz*(off+.055)
+        if (!outsideTrack(ax0,az0,.4) || !outsideTrack(bx0,bz0,.4)) continue
         addQuad(
           amberVertices,amberIndices,
-          new T.Vector3(ax+nx*(off-.055),cy-.004,az+nz*(off-.055)),
+          new T.Vector3(ax0,cy-.004,az0),
           new T.Vector3(ax+nx*(off+.055),cy-.004,az+nz*(off+.055)),
-          new T.Vector3(bx+nx*(off+.055),-.009,bz+nz*(off+.055)),
+          new T.Vector3(bx0,-.009,bz0),
           new T.Vector3(bx+nx*(off-.055),-.009,bz+nz*(off-.055)),
         )
       }
@@ -689,14 +698,20 @@ export function createCircuit(canvas: HTMLCanvasElement) {
         const t0 = d/stubLen, t1 = d1/stubLen
         const y0 = T.MathUtils.lerp(cy-.004,-.009,t0)
         const y1 = T.MathUtils.lerp(cy-.004,-.009,t1)
-        for (const off of [-hw*.5,hw*.5]) {
-          addQuad(
-            dashVertices,dashIndices,
-            new T.Vector3(ax+dir.x*d+nx*(off-.06),y0,az+dir.z*d+nz*(off-.06)),
-            new T.Vector3(ax+dir.x*d+nx*(off+.06),y0,az+dir.z*d+nz*(off+.06)),
-            new T.Vector3(ax+dir.x*d1+nx*(off+.06),y1,az+dir.z*d1+nz*(off+.06)),
-            new T.Vector3(ax+dir.x*d1+nx*(off-.06),y1,az+dir.z*d1+nz*(off-.06)),
-          )
+        for (let off=laneWidth;off<hw-.6;off+=laneWidth) {
+          for (const sg of [-1,1]) {
+            const ox = sg*off
+            const px0 = ax+dir.x*d+nx*ox, pz0 = az+dir.z*d+nz*ox
+            const px1 = ax+dir.x*d1+nx*ox, pz1 = az+dir.z*d1+nz*ox
+            if (!outsideTrack(px0,pz0,.4) || !outsideTrack(px1,pz1,.4)) continue
+            addQuad(
+              dashVertices,dashIndices,
+              new T.Vector3(px0-nx*.055,y0,pz0-nz*.055),
+              new T.Vector3(px0+nx*.055,y0,pz0+nz*.055),
+              new T.Vector3(px1+nx*.055,y1,pz1+nz*.055),
+              new T.Vector3(px1-nx*.055,y1,pz1-nz*.055),
+            )
+          }
         }
       }
     }
@@ -753,12 +768,12 @@ export function createCircuit(canvas: HTMLCanvasElement) {
       + 4.6*(.5+.5*Math.sin((x+z)*.0029+1.3))
       + 2.4*(.5+.5*Math.cos(x*.0073-z*.0061))
     // Flatten smoothly near track corridor, waterfront, and city streets.
-    let minTrackD2 = Infinity
-    for (let i=0;i<stations.length;i+=8) {
+    let minTrackD2 = 135*135
+    nearStations(x,z,135,i=>{
       const c = stations[i].center
       const d2 = (x-c.x)**2+(z-c.z)**2
       if (d2<minTrackD2) minTrackD2 = d2
-    }
+    })
     const trackMask = T.MathUtils.smoothstep(Math.sqrt(minTrackD2),46,135)
     if (trackMask<=0) return 0
     tmpPt.set(x,0,z)
@@ -783,71 +798,236 @@ export function createCircuit(canvas: HTMLCanvasElement) {
   terrainGeo.setAttribute('color',new T.BufferAttribute(tCol,3))
   terrainGeo.computeVertexNormals()
   scene.add(new T.Mesh(terrainGeo,grass))
-  const addCrosswalk = (s:number) => {
-    for (let x=-5.6;x<=5.6;x+=.95) {
+  const addCrosswalk = (s:number,stopDir=1) => {
+    const edge = roadHalfAt(s)
+    for (let x=-(edge-.7);x<=edge-.7;x+=.95) {
       addQuad(
         dashVertices,dashIndices,
         at(s-.9,x-.22,.012),at(s-.9,x+.22,.012),
         at(s+.9,x+.22,.012),at(s+.9,x-.22,.012),
       )
     }
-    // White stop bar just ahead of the crosswalk.
+    // White stop bar on the outer approach side of the crosswalk.
+    const sb = s - stopDir*2.4
     addQuad(
       dashVertices,dashIndices,
-      at(s-2.6,-6.0,.012),at(s-2.6,6.0,.012),
-      at(s-2.15,6.0,.012),at(s-2.15,-6.0,.012),
+      at(sb-.22,-(edge-.35),.012),at(sb-.22,edge-.35,.012),
+      at(sb+.22,edge-.35,.012),at(sb+.22,-(edge-.35),.012),
     )
   }
-  const addRoadArrow = (s:number,laneX:number,turnDir:number) => {
-    // Stem
-    addQuad(
-      dashVertices,dashIndices,
-      at(s-1.8,laneX-.13,.012),at(s-1.8,laneX+.13,.012),
-      at(s+.55,laneX+.13,.012),at(s+.55,laneX-.13,.012),
-    )
+  // USA-accurate pavement arrows scaled to fit cleanly inside each 1.80 m lane
+  // (±0.58 m max lateral extent, leaving >=0.32 m clearance from lane dividers).
+  // travelDir: +1 for forward (+s) lanes, -1 for oncoming (-s) lanes.
+  // turnDir: 0 = straight, -1 = driver's left, +1 = driver's right.
+  const addRoadArrow = (s:number,laneX:number,turnDir:number,travelDir=1) => {
+    const fwd = (ds:number) => s + travelDir*ds
+    const lat = (dx:number) => laneX + travelDir*dx
+    const q = (s0:number,x0:number,s1:number,x1:number) => {
+      const sa = fwd(s0), sb = fwd(s1)
+      const xa = lat(x0), xb = lat(x1)
+      addQuad(
+        dashVertices,dashIndices,
+        at(sa,xa,.012),at(sa,xb,.012),
+        at(sb,xb,.012),at(sb,xa,.012),
+      )
+    }
+    // Centered slim stem.
+    q(-1.6,-.075,.52,.075)
     if (turnDir===0) {
-      // Straight arrowhead
+      // Compact straight arrowhead inside ±0.30 m.
       const j = dashVertices.length/3
-      const a = at(s+.55,laneX-.46,.012), b = at(s+.55,laneX+.46,.012), c = at(s+1.85,laneX,.012)
+      const a = at(fwd(.52),lat(-.30),.012)
+      const b = at(fwd(.52),lat(.30),.012)
+      const c = at(fwd(1.62),lat(0),.012)
       dashVertices.push(a.x,a.y,a.z, b.x,b.y,b.z, c.x,c.y,c.z)
       dashIndices.push(j,j+1,j+2)
     } else {
-      // Turn branch + chevron pointing left (-1) or right (+1)
-      addQuad(
-        dashVertices,dashIndices,
-        at(s+.1,laneX,.012),at(s+.55,laneX,.012),
-        at(s+.55,laneX+turnDir*.85,.012),at(s+.1,laneX+turnDir*.85,.012),
-      )
+      // Short lateral turn arm + crisp arrowhead staying strictly within ±0.58 m.
+      const dir = turnDir
+      q(.08,dir*.02,.46,dir*.32)
       const j = dashVertices.length/3
-      const a = at(s-.22,laneX+turnDir*.82,.012), b = at(s+.87,laneX+turnDir*.82,.012), c = at(s+.32,laneX+turnDir*1.42,.012)
+      const a = at(fwd(-.14),lat(dir*.30),.012)
+      const b = at(fwd(.68),lat(dir*.30),.012)
+      const c = at(fwd(.27),lat(dir*.58),.012)
       dashVertices.push(a.x,a.y,a.z, b.x,b.y,b.z, c.x,c.y,c.z)
       dashIndices.push(j,j+1,j+2)
     }
   }
-  // Place crosswalks at pedestrian bridges and city-avenue intersections.
-  for (const s of [82,417,length-400,260,1180,2960,3680,4580,5360]) {
-    addCrosswalk(s)
+  // Crisp checkered start/finish line near the middle of the start/finish straight,
+  // plus a full real-life 20-car staggered F1 starting grid with P1 aligned to the
+  // ideal dry racing line and thin white grid box brackets.
+  const startLineS = 308
+  const poleS = startLineS - 8
+  {
+    const cols = 18, rows = 4
+    const totalW = roadHalfAt(startLineS)*2, cellW = totalW/cols, cellD = .72
+    const cwVerts:number[] = [], cwInds:number[] = []
+    const cbVerts:number[] = [], cbInds:number[] = []
+    const sMin = startLineS - rows*cellD*.5
+    const sMax = startLineS + rows*cellD*.5
+    // Crisp jet-black edge trim ahead and behind so the checkered pattern pops off gray asphalt.
+    for (const bs of [sMin-.16,sMax]) {
+      addQuad(
+        cbVerts,cbInds,
+        at(bs,-totalW*.5,.017),at(bs,totalW*.5,.017),
+        at(bs+.16,totalW*.5,.017),at(bs+.16,-totalW*.5,.017),
+      )
+    }
+    for (let r=0;r<rows;r++) {
+      const s0 = startLineS + (r-rows*.5)*cellD
+      const s1 = s0 + cellD
+      for (let c=0;c<cols;c++) {
+        const x0 = -totalW*.5 + c*cellW
+        const x1 = x0 + cellW
+        const isWhite = (r+c)%2===0
+        addQuad(
+          isWhite ? cwVerts : cbVerts,
+          isWhite ? cwInds : cbInds,
+          at(s0,x0,.018),at(s0,x1,.018),
+          at(s1,x1,.018),at(s1,x0,.018),
+        )
+      }
+    }
+    const cwGeo = new T.BufferGeometry()
+    cwGeo.setAttribute('position',new T.Float32BufferAttribute(cwVerts,3))
+    cwGeo.setIndex(cwInds)
+    scene.add(new T.Mesh(cwGeo,checkWhiteMat))
+    const cbGeo = new T.BufferGeometry()
+    cbGeo.setAttribute('position',new T.Float32BufferAttribute(cbVerts,3))
+    cbGeo.setIndex(cbInds)
+    scene.add(new T.Mesh(cbGeo,checkBlackMat))
+    // Determine the pole side from the ideal dry racing line, then widen the
+    // two staggered starting grid rows so they span almost 3/4 of the road.
+    const p1Center = point(poleS), p1Normal = right(poleS)
+    const rawPole = positionAt(poleS,0).sub(p1Center).dot(p1Normal)
+    const poleSign = rawPole >= 0 ? 1 : -1
+    const poleHalfRoad = roadHalfAt(poleS)
+    const gridSideOffset = poleHalfRoad * .56
+    const poleLane = poleSign * gridSideOffset
+    const oppLane = -poleLane
+    const gHalf = 1.22, gLen = 2.25, gLine = .08
+    for (let slot=0;slot<20;slot++) {
+      const slotS = poleS - slot*8
+      const slotX = slot%2===0 ? poleLane : oppLane
+      const gFront = slotS + 1.1
+      const gBack = gFront - gLen
+      // Thin white front stop bar.
+      addQuad(
+        dashVertices,dashIndices,
+        at(gFront,slotX-gHalf,.015),at(gFront,slotX+gHalf,.015),
+        at(gFront+gLine,slotX+gHalf,.015),at(gFront+gLine,slotX-gHalf,.015),
+      )
+      // Thin white left/right side rails.
+      for (const sx of [-gHalf,gHalf]) {
+        addQuad(
+          dashVertices,dashIndices,
+          at(gBack,slotX+sx-gLine*.5,.015),at(gBack,slotX+sx+gLine*.5,.015),
+          at(gFront+gLine,slotX+sx+gLine*.5,.015),at(gFront+gLine,slotX+sx-gLine*.5,.015),
+        )
+      }
+    }
   }
-  // Place regular street turn / straight lane arrows on straight approaches & mid-straights.
-  const arrowSites:[number,number,number][] = [
-    [55,-1.6,0],[55,1.6,0],[55,4.7,1],
-    [135,-1.6,0],[135,1.6,1],[135,4.7,1],
-    [390,-1.6,-1],[390,1.6,0],[390,4.7,0],
-    [760,-1.6,0],[760,1.6,1],[760,4.7,1],
-    [1140,-1.6,0],[1140,1.6,0],[1140,4.7,-1],
-    [2370,-1.6,0],[2370,1.6,0],[2370,4.7,1],
-    [3640,-1.6,0],[3640,1.6,0],[3640,4.7,1],
-    [3810,-1.6,-1],[3810,1.6,0],[3810,4.7,1],
-    [4540,-1.6,0],[4540,1.6,1],[4540,4.7,1],
-    [5320,-1.6,0],[5320,1.6,0],[5320,4.7,0],
-    [5710,-1.6,0],[5710,1.6,1],[5710,4.7,1],
+  const poleLaneOffset = (()=>{
+    const p1Center = point(poleS), p1Normal = right(poleS)
+    const rawPole = positionAt(poleS,0).sub(p1Center).dot(p1Normal)
+    const poleSign = rawPole >= 0 ? 1 : -1
+    return poleSign * roadHalfAt(poleS) * .56
+  })()
+  // Place crosswalks strictly at real intersections — cityRoad crossings already
+  // have paired crosswalks above, so here we frame the urban marker-free street
+  // segment transitions (skipping the freeway straight, starting grid, final
+  // roundabout, underpasses, and any break already covered by a crossingRange).
+  for (const sBreak of [680,1040,1540,1900,2640,5260,6310]) {
+    if (nearUnderpass(sBreak,22)) continue
+    if (crossingRanges.some(cr=>nearSpan(sBreak,cr.s,cr.halfLen+18))) continue
+    addCrosswalk(sBreak-9.5,1)
+    addCrosswalk(sBreak+9.5,-1)
+  }
+  // Place USA-accurate turn arrows ONLY ahead of actual connected city-road
+  // intersections so every turn arrow leads directly to a real regular road.
+  const segIndexOf = (s:number) => {
+    const u = (s%length+length)%length
+    let idx = 0
+    if (u>680) idx=1
+    if (u>1040) idx=2
+    if (u>1540) idx=3
+    if (u>1900) idx=4
+    if (u>2640) idx=5
+    if (u>3460) idx=6
+    if (u>4560) idx=7
+    if (u>5260) idx=8
+    if (u>6310) idx=9
+    if (u>7440) idx=10
+    return idx
+  }
+  const laneCentersAt = (s:number) => {
+    const lanes = segLanesAt(s)
+    const half = lanes*laneWidth*.5
+    return Array.from({length:lanes},(_,k)=>-half+(k+.5)*laneWidth)
+  }
+  for (const cr of crossingRanges) {
+    const seg = segIndexOf(cr.s)
+    if (seg===6) continue // Freeway overpass straight: no crosswalks or turn arrows.
+    const twoWay = seg===0 || seg===1 || seg===3 || seg===7 || seg===9
+    const divX = seg===9 ? .90 : 0
+    const sFwd = (cr.s - cr.halfLen - 11 + length) % length
+    if (!(sFwd>=134 && sFwd<=324) && !nearUnderpass(sFwd,20)) {
+      const centers = laneCentersAt(sFwd)
+      const fwdLanes = twoWay ? centers.filter(x=>x>divX) : centers
+      fwdLanes.forEach((lx,idx)=>{
+        if (Math.abs(lx)>=roadHalfAt(sFwd)-.6) return
+        const isLeftmost = idx===0
+        const isRightmost = idx===fwdLanes.length-1
+        const turnDir = isLeftmost && cr.hasLeft ? -1
+          : isRightmost && cr.hasRight ? 1 : 0
+        addRoadArrow(sFwd,lx,turnDir,1)
+      })
+    }
+    if (twoWay) {
+      const sRev = (cr.s + cr.halfLen + 11) % length
+      if (!(sRev>=134 && sRev<=324) && !nearUnderpass(sRev,20)) {
+        const centers = laneCentersAt(sRev)
+        const revLanes = centers.filter(x=>x<divX)
+        revLanes.forEach((lx,idx)=>{
+          if (Math.abs(lx)>=roadHalfAt(sRev)-.6) return
+          // From oncoming (-s) driver perspective: rightmost lane is index 0 (outer left edge),
+          // leftmost lane next to double yellow is index revLanes.length-1.
+          const isDriverLeft = idx===revLanes.length-1
+          const isDriverRight = idx===0
+          const turnDir = isDriverLeft && cr.hasRight ? -1
+            : isDriverRight && cr.hasLeft ? 1 : 0
+          addRoadArrow(sRev,lx,turnDir,-1)
+        })
+      }
+    }
+  }
+  // Freeway overpass straight (seg 6): straight-only arrows (no connected cross streets).
+  for (const s of [3640,3880]) {
+    const centers = laneCentersAt(s)
+    for (const lx of centers) {
+      addRoadArrow(s,lx,0,lx>0?1:-1)
+    }
+  }
+  type BuildingPad = {
+    pos:T.Vector3, yaw:number, padW:number, padD:number,
+  }
+  const buildingPads:BuildingPad[] = [
+    // Shared concrete plaza around the waterfront hotel.
+    {pos:new T.Vector3(243,0,-222),yaw:0,padW:114,padD:42},
   ]
-  for (const [s,lx,dir] of arrowSites) addRoadArrow(s,lx,dir)
   const addTower = (
     pos:T.Vector3, yaw:number, side:number, h:number, kind:number,
     accent:T.MeshBasicMaterial, scaleW:number, scaleD:number,
     canopy?:{s:number,offset:number},
   ) => {
+    const baseW = kind===0 ? 15 : kind===1 ? 21 : kind===2 ? 14 : kind===3 ? 17 : 18
+    const baseD = kind===0 ? 15 : kind===1 ? 21 : kind===2 ? 20 : kind===3 ? 20 : 19
+    buildingPads.push({
+      pos:pos.clone(),
+      yaw,
+      padW:baseW*scaleW+7.5,
+      padD:baseD*scaleD+7.5,
+    })
     // Anchor tall towers cleanly down to y = 0 so elevated areas never leave them floating.
     const skirt = Math.max(0,pos.y)+.5
     const tower = (mat:T.Material,y:number,w:number,height:number,d:number,along=0,across=0)=>{
@@ -1087,8 +1267,7 @@ export function createCircuit(canvas: HTMLCanvasElement) {
       }
       const {x} = stations[i].center
       if (isCoast(s) && side===-1) {
-        // The open side of the corniche faces the water.
-        if (i%12===0) block(paint,s,-32,.03,1,.03,5)
+        // Sailboats moored out in the open bay clear of the shoreline.
         if (i%72===0 && x>470) {
           block(paint,s,-67,.65,4,1.3,12)
           block(steel,s,-67,7,.14,14,.14)
@@ -1146,44 +1325,26 @@ export function createCircuit(canvas: HTMLCanvasElement) {
       }
     }
 
-    // Trackside trees mixed across species in irregular groups with varied setback and height.
-    for (let s = rand()*14; s < length; s += 11 + rand()*20) {
-      const cluster = rand() < .35 ? 2 : 1
+    // Lightly scattered trees near the track so vegetation frames the circuit
+    // without crowding into a dense wall beside the barriers.
+    for (let s = rand()*28; s < length; s += 38 + rand()*48) {
+      if (rand() < .35) continue
       const c = point(s)
       const strip = c.z>195 && c.x>80
       const palmBias = isCoast(s) || strip
-      for (let k=0; k<cluster; k++) {
-        const sj = (s + (k ? (rand()-.5)*12 : 0) + length) % length
-        const kind = pickTreeKind(palmBias)
-        const offset = kind===0 ? 14.5 + rand()*9.5 : 15 + rand()*14.5
-        const pos = at(sj, side*offset)
-        pos.y = Math.max(groundAt(offset,pos.y), terrainY(pos.x,pos.z))
-        if (nearLandmark(pos, 5) || !clearPos(pos, 14) || !dry(pos, 4.5) || onCityRoad(pos, 4.5)) continue
-        if (!towerSites.every(site=>site.p.distanceToSquared(pos) > (site.r+4.5)**2)) continue
-        addTree(pos, kind)
-      }
-    }
-
-    // Background groves with mixed tree species nestled between and behind buildings.
-    for (let s = rand()*24; s < length; s += 18 + rand()*28) {
-      if (isCoast(s) && side===-1) continue
-      const c = point(s)
-      const strip = c.z>195 && c.x>80
-      const grove = 1 + Math.floor(rand()*3)
-      for (let k=0; k<grove; k++) {
-        const sj = (s + (rand()-.5)*22 + length) % length
-        if (isCoast(sj) && side===-1) continue
-        const offset = 28 + rand()*88
-        const pos = at(sj, side*offset)
-        pos.y = Math.max(groundAt(offset,pos.y), terrainY(pos.x,pos.z))
-        if (nearLandmark(pos, 6) || !clearPos(pos, 15.5) || !dry(pos, 5) || onCityRoad(pos, 4.5)) continue
-        if (!towerSites.every(site=>site.p.distanceToSquared(pos) > (site.r+5)**2)) continue
-        addTree(pos, pickTreeKind(strip))
-      }
+      const kind = pickTreeKind(palmBias)
+      const offset = 21 + rand()*26
+      const pos = at(s, side*offset)
+      pos.y = Math.max(groundAt(offset,pos.y), terrainY(pos.x,pos.z))
+      if (nearLandmark(pos, 5) || !clearPos(pos, 18) || !dry(pos, 5) || onCityRoad(pos, 5)) continue
+      if (!towerSites.every(site=>site.p.distanceToSquared(pos) > (site.r+6)**2)) continue
+      addTree(pos, kind)
     }
   }
   // Populate urban building frontages and sidewalk trees directly along the
   // city road corridors so streets run cleanly between buildings and trees.
+  const pendingRoadBushes:{pos:T.Vector3,count:number}[] = []
+  const pendingSidewalkTrees:{pos:T.Vector3,kind:number}[] = []
   for (const rd of cityRoads) {
     const roadYaw = Math.atan2(rd.dx,rd.dz)
     for (const sideS of [-1,1]) {
@@ -1236,20 +1397,20 @@ export function createCircuit(canvas: HTMLCanvasElement) {
         )
         if (!clearPos(pos,12.5) || !dry(pos,3.5) || onCityRoad(pos,1.5)) continue
         if (!towerSites.every(site=>site.p.distanceToSquared(pos)>(site.r+2.2)**2)) continue
-        addBushCluster(pos,1+Math.floor(rand()*2))
+        pendingRoadBushes.push({pos,count:1+Math.floor(rand()*2)})
       }
       // Sidewalk trees neatly tucked between the curb and the buildings.
-      for (let d=10+rand()*12;d<rd.len-10;d+=16+rand()*18) {
-        if (rand()<.25) continue
+      for (let d=14+rand()*16;d<rd.len-14;d+=30+rand()*28) {
+        if (rand()<.35) continue
         const setback = rd.halfW + 3.4 + rand()*2.0
         const pos = new T.Vector3(
           rd.ax+rd.dx*d+rd.nx*sideS*setback,
           0,
           rd.az+rd.dz*d+rd.nz*sideS*setback,
         )
-        if (nearLandmark(pos,5) || !clearPos(pos,15) || !dry(pos,4.5) || onCityRoad(pos,2.6)) continue
-        if (!towerSites.every(site=>site.p.distanceToSquared(pos)>(site.r+3.6)**2)) continue
-        addTree(pos,pickTreeKind(false))
+        if (nearLandmark(pos,5) || !clearPos(pos,16) || !dry(pos,5) || onCityRoad(pos,2.8)) continue
+        if (!towerSites.every(site=>site.p.distanceToSquared(pos)>(site.r+5.2)**2)) continue
+        pendingSidewalkTrees.push({pos,kind:pickTreeKind(false)})
       }
       // Much dimmer urban streetlights along the regular city roads.
       for (let d=22;d<rd.len-18;d+=58) {
@@ -1282,17 +1443,379 @@ export function createCircuit(canvas: HTMLCanvasElement) {
       }
     }
   }
+  // Sample ground elevation including both undulating terrain and track embankments.
+  // Exact bilinear height of the 76x76 terrain mesh so concrete rings and
+  // walkways always sit cleanly on top of coarse terrain triangles.
+  const terrainMeshY = (x:number,z:number) => {
+    const segs = 76, span = 3000, cell = span/segs
+    const fx = T.MathUtils.clamp((x+span*.5)/cell,0,segs-.001)
+    const fz = T.MathUtils.clamp((z+span*.5)/cell,0,segs-.001)
+    const ix = Math.floor(fx), iz = Math.floor(fz)
+    const ux = fx-ix, uz = fz-iz
+    const stride = segs+1
+    const h00 = tPos.getY(iz*stride+ix)
+    const h10 = tPos.getY(iz*stride+ix+1)
+    const h01 = tPos.getY((iz+1)*stride+ix)
+    const h11 = tPos.getY((iz+1)*stride+ix+1)
+    return T.MathUtils.lerp(T.MathUtils.lerp(h00,h10,ux),T.MathUtils.lerp(h01,h11,ux),uz)
+  }
+  const groundHeight = (x:number,z:number) => {
+    let bestD2 = 46*46, bestI = -1
+    nearStations(x,z,46,i=>{
+      const c = stations[i].center
+      const d2 = (x-c.x)**2+(z-c.z)**2
+      if (d2<bestD2) { bestD2=d2; bestI=i }
+    })
+    let emb = 0
+    if (bestI>=0) {
+      const bestS = bestI*length/segments
+      const dist = Math.sqrt(bestD2)
+      emb = (dist>8.1 && nearUnderpass(bestS,18)) ? 0 : groundAt(dist,stations[bestI].center.y)
+    }
+    return Math.max(terrainY(x,z), terrainMeshY(x,z)+.045, emb)
+  }
+
+  // Build elevated pedestrian arches with piers anchored directly into the
+  // real ground height and welded continuously up through the bridge deck so
+  // sides can never float off the ground or detach from the main span.
+  const archStations = [startLineS,3760,length-400]
+  archStations.forEach((s,archIdx) => {
+    const bodyMat = archMats[archIdx % archMats.length]
+    const trimMat = archSoftMats[archIdx % archSoftMats.length]
+    const yawS = heading(s)
+    const cS = point(s), nS = right(s)
+    const deckTop = cS.y + 10.45
+    const pierX = 16.0
+    for (const side of [-1,1]) {
+      const px = cS.x + nS.x*side*pierX
+      const pz = cS.z + nS.z*side*pierX
+      const gy = groundHeight(px,pz)
+      const footBot = Math.min(gy,cS.y,0) - .8
+      const pierH = deckTop - footBot
+      const pierMidY = footBot + pierH*.5
+      const addAt = (mat:T.Material,y:number,w:number,h:number,d:number) => {
+        const pose = new T.Object3D()
+        pose.position.set(px,y,pz)
+        pose.rotation.y = yawS
+        pose.scale.set(w,h,d)
+        pose.updateMatrix()
+        pushInstance(mat,pose.matrix)
+      }
+      // Solid footing buried below terrain + visible concrete collar flush at ground level.
+      addAt(plazaCurbMat,footBot+.85,2.6,1.7,5.2)
+      addAt(plazaCurbMat,gy+.05,2.6,1.1,5.2)
+      // Continuous side column running from footing straight into the deck & arch base.
+      addAt(bodyMat,pierMidY,1.35,pierH,3.95)
+      addAt(paint,pierMidY,1.45,Math.max(.5,pierH-.5),.72)
+      // Gusset cap uniting the pier seamlessly with the bridge deck & arch rib.
+      addAt(trimMat,cS.y+10.22,1.65,.55,4.3)
+    }
+    // Main bridge span overlapping solidly past both pier columns (±17.2 vs ±16.0).
+    block(paint,s,0,8.1,34.8,.55,4.15)
+    block(bodyMat,s,0,9.2,34.8,1.9,4.0)
+    block(paint,s,0,10.22,35.2,.32,4.38)
+    block(city.cyan,s,0,7.85,35.0,.16,4.24)
+    block(city.gold,s,0,10.42,35.0,.16,4.24)
+    for (let x=-14;x<=14;x+=2.8) block(paint,s,x,9.2,.16,1.65,4.12)
+    // Sweeping arched steel portal rib anchored firmly inside both pier tops.
+    const ribSegs = 18
+    const halfSpan = pierX
+    const archBaseY = 10.12, archRise = 3.95
+    for (let i=0;i<ribSegs;i++) {
+      const t0 = -1 + 2*i/ribSegs
+      const t1 = -1 + 2*(i+1)/ribSegs
+      const x0 = t0*halfSpan, y0 = archBaseY + archRise*(1-t0*t0)
+      const x1 = t1*halfSpan, y1 = archBaseY + archRise*(1-t1*t1)
+      const mx = (x0+x1)*.5, my = (y0+y1)*.5
+      const segL = Math.hypot(x1-x0,y1-y0)+.14
+      const slope = Math.atan2(y1-y0,x1-x0)
+      for (const dz of [-1.62,1.62]) {
+        const pose = new T.Object3D()
+        pose.position.copy(at(s,mx,my))
+        pose.rotation.order = 'YXZ'
+        pose.rotation.y = yawS
+        pose.translateZ(dz)
+        pose.rotation.z = slope
+        pose.scale.set(segL,.62,.54)
+        pose.updateMatrix()
+        pushInstance(bodyMat,pose.matrix)
+        const capPose = new T.Object3D()
+        capPose.position.copy(at(s,mx,my+.33))
+        capPose.rotation.order = 'YXZ'
+        capPose.rotation.y = yawS
+        capPose.translateZ(dz)
+        capPose.rotation.z = slope
+        capPose.scale.set(segL,.18,.6)
+        capPose.updateMatrix()
+        pushInstance(trimMat,capPose.matrix)
+      }
+      if (i>0 && i%2===0) {
+        const hLen = Math.max(.25,y0-archBaseY+.2)
+        for (const dz of [-1.62,1.62]) {
+          const pose = new T.Object3D()
+          pose.position.copy(at(s,x0,archBaseY+hLen*.5-.1))
+          pose.rotation.y = yawS
+          pose.translateZ(dz)
+          pose.scale.set(.14,hLen,.14)
+          pose.updateMatrix()
+          pushInstance(paint,pose.matrix)
+        }
+      }
+    }
+  })
+
+  // Place a hollow square-shaped concrete ring surrounding every building and
+  // cement walkways connecting each ring to street roads and nearby buildings.
+  const walkwayVertices:number[] = [], walkwayIndices:number[] = []
+  const walkwaySegs:{ax:number,az:number,bx:number,bz:number,len2:number}[] = []
+  const linkedPairs = new Set<string>()
+  const onWalkway = (pos:T.Vector3,pad=0) => {
+    for (const seg of walkwaySegs) {
+      const rx = seg.bx-seg.ax, rz = seg.bz-seg.az
+      const t = T.MathUtils.clamp(((pos.x-seg.ax)*rx+(pos.z-seg.az)*rz)/seg.len2,0,1)
+      const px = seg.ax+rx*t, pz = seg.az+rz*t
+      if ((pos.x-px)**2+(pos.z-pz)**2 < pad*pad) return true
+    }
+    return false
+  }
+  const onBuildingRing = (pos:T.Vector3,pad=0) => {
+    for (const bp of buildingPads) {
+      const cosY = Math.cos(bp.yaw), sinY = Math.sin(bp.yaw)
+      const dx = pos.x-bp.pos.x, dz = pos.z-bp.pos.z
+      const lx = dx*cosY - dz*sinY
+      const lz = dx*sinY + dz*cosY
+      const outHW = bp.padW*.5 + 1.8 + pad
+      const outHD = bp.padD*.5 + 1.8 + pad
+      if (Math.abs(lx)<outHW && Math.abs(lz)<outHD) return true
+    }
+    return false
+  }
+  const addWalkwayRibbon = (ax:number,az:number,bx:number,bz:number,halfW=1.2) => {
+    const len = Math.hypot(bx-ax,bz-az)
+    if (len<1.2) return
+    const dx = (bx-ax)/len, dz = (bz-az)/len
+    const nx = -dz, nz = dx
+    const steps = Math.max(2,Math.ceil(len/4.2))
+    const baseIdx = walkwayVertices.length/3
+    for (let i=0;i<=steps;i++) {
+      const t = i/steps
+      const x = ax + (bx-ax)*t
+      const z = az + (bz-az)*t
+      const yL = groundHeight(x-nx*halfW,z-nz*halfW) + .14
+      const yR = groundHeight(x+nx*halfW,z+nz*halfW) + .14
+      walkwayVertices.push(x-nx*halfW,yL,z-nz*halfW, x+nx*halfW,yR,z+nz*halfW)
+      if (i>0) {
+        const j = baseIdx + i*2
+        walkwayIndices.push(j-2,j-1,j, j,j-1,j+1)
+      }
+    }
+    walkwaySegs.push({ax,az,bx,bz,len2:len*len})
+  }
+  const ringData = buildingPads.map(bp => {
+    const cosY = Math.cos(bp.yaw), sinY = Math.sin(bp.yaw)
+    const inHW = bp.padW*.5 - .7
+    const inHD = bp.padD*.5 - .7
+    const ringW = 2.5
+    const outHW = inHW + ringW
+    const outHD = inHD + ringW
+    return {bp,cosY,sinY,inHW,inHD,outHW,outHD,ringW}
+  })
+  for (let bIdx=0;bIdx<ringData.length;bIdx++) {
+    const {bp,cosY,sinY,inHW,inHD,outHW,ringW} = ringData[bIdx]
+    const barDefs = [
+      {lx:0, lz:inHD+ringW*.5, w:outHW*2, d:ringW},
+      {lx:0, lz:-(inHD+ringW*.5), w:outHW*2, d:ringW},
+      {lx:inHW+ringW*.5, lz:0, w:ringW, d:inHD*2},
+      {lx:-(inHW+ringW*.5), lz:0, w:ringW, d:inHD*2},
+    ]
+    for (const bar of barDefs) {
+      const wx = bp.pos.x + bar.lx*cosY + bar.lz*sinY
+      const wz = bp.pos.z - bar.lx*sinY + bar.lz*cosY
+      const ex = bar.w*.5, ez = bar.d*.5
+      let maxY = bp.pos.y, minY = bp.pos.y
+      for (const sx of [-ex,0,ex]) {
+        for (const sz of [-ez,0,ez]) {
+          const gy = groundHeight(wx+sx*cosY+sz*sinY, wz-sx*sinY+sz*cosY)
+          if (gy>maxY) maxY = gy
+          if (gy<minY) minY = gy
+        }
+      }
+      const topY = maxY + .16
+      const botY = Math.max(topY-5.5, minY-.75)
+      const h = Math.max(.45, topY-botY)
+      const pose = new T.Object3D()
+      pose.position.set(wx, botY+h*.5, wz)
+      pose.rotation.y = bp.yaw
+      pose.scale.set(bar.w, h, bar.d)
+      pose.updateMatrix()
+      pushInstance(plazaMat, pose.matrix)
+      const curbPose = new T.Object3D()
+      curbPose.position.set(wx, botY+(h-.02)*.5, wz)
+      curbPose.rotation.y = bp.yaw
+      curbPose.scale.set(bar.w+.45, Math.max(.35,h-.02), bar.d+.45)
+      curbPose.updateMatrix()
+      pushInstance(plazaCurbMat, curbPose.matrix)
+    }
+
+    const exitRing = (rd:{bp:BuildingPad,cosY:number,sinY:number,outHW:number,outHD:number}, tx:number, tz:number) => {
+      const dx = tx-rd.bp.pos.x, dz = tz-rd.bp.pos.z
+      const lx = dx*rd.cosY - dz*rd.sinY
+      const lz = dx*rd.sinY + dz*rd.cosY
+      const denom = Math.max(Math.abs(lx)/rd.outHW, Math.abs(lz)/rd.outHD)
+      if (denom<.001) return null
+      const t = .96/denom
+      return {
+        x: rd.bp.pos.x + lx*t*rd.cosY + lz*t*rd.sinY,
+        z: rd.bp.pos.z - lx*t*rd.sinY + lz*t*rd.cosY,
+      }
+    }
+    const pathClear = (ax:number,az:number,bx:number,bz:number,ignoreIdx=-1,halfW=1.25) => {
+      const dist = Math.hypot(bx-ax,bz-az)
+      if (dist<1.2) return false
+      const dx = (bx-ax)/dist, dz = (bz-az)/dist
+      const nx = -dz, nz = dx
+      // Dense sampling of both outer edges + center so no walkway corner can
+      // ever cut across a tight corner apex or enter inside the barrier walls.
+      const samples = Math.max(4,Math.ceil(dist/1.5))
+      for (let k=0;k<=samples;k++) {
+        const t = k/samples
+        const cx = ax+(bx-ax)*t, cz = az+(bz-az)*t
+        for (const sideOff of [-halfW,0,halfW]) {
+          const sx = cx+nx*sideOff, sz = cz+nz*sideOff
+          tmpPt.set(sx,0,sz)
+          if (!dry(tmpPt,1.5) || !outsideTrack(sx,sz,.9)) return false
+        }
+        if (k===0 || k===samples) continue
+        tmpPt.set(cx,0,cz)
+        for (let m=0;m<towerSites.length;m++) {
+          const site = towerSites[m]
+          if ((site.p.x-bp.pos.x)**2+(site.p.z-bp.pos.z)**2<1) continue
+          if (ignoreIdx>=0) {
+            const other = ringData[ignoreIdx].bp.pos
+            if ((site.p.x-other.x)**2+(site.p.z-other.z)**2<1) continue
+          }
+          if (site.p.distanceToSquared(tmpPt)<(site.r*.72)**2) return false
+        }
+      }
+      return true
+    }
+
+    // 1) Connect every building ring to the nearest reachable ground-level street road.
+    let bestRoad:{ex:number,ez:number,sx:number,sz:number,dist:number}|null = null
+    for (const rd of cityRoads) {
+      if (rd.isBridge) continue
+      const rx = rd.bx-rd.ax, rz = rd.bz-rd.az
+      const t = T.MathUtils.clamp(((bp.pos.x-rd.ax)*rx+(bp.pos.z-rd.az)*rz)/(rd.len*rd.len),0,1)
+      const rxp = rd.ax+rx*t, rzp = rd.az+rz*t
+      const dCenter = Math.hypot(bp.pos.x-rxp,bp.pos.z-rzp)
+      const edgeDist = dCenter - rd.halfW
+      if (edgeDist < .4 || edgeDist > 125) continue
+      if (bestRoad && edgeDist >= bestRoad.dist) continue
+      const ux = (bp.pos.x-rxp)/dCenter, uz = (bp.pos.z-rzp)/dCenter
+      const ex = rxp + ux*(rd.halfW-.15)
+      const ez = rzp + uz*(rd.halfW-.15)
+      const start = exitRing(ringData[bIdx],ex,ez)
+      if (!start) continue
+      if (!pathClear(start.x,start.z,ex,ez)) continue
+      bestRoad = {ex,ez,sx:start.x,sz:start.z,dist:edgeDist}
+    }
+    if (bestRoad) {
+      addWalkwayRibbon(bestRoad.sx,bestRoad.sz,bestRoad.ex,bestRoad.ez,1.25)
+    }
+
+    // 2) Connect building rings to nearby neighboring buildings so blocks form a network.
+    const candidates:{j:number,dist:number}[] = []
+    for (let j=0;j<ringData.length;j++) {
+      if (j===bIdx) continue
+      const d = bp.pos.distanceTo(ringData[j].bp.pos)
+      if (d<95) candidates.push({j,dist:d})
+    }
+    candidates.sort((a,b)=>a.dist-b.dist)
+    let linked = 0
+    for (const {j} of candidates) {
+      if (linked>=2) break
+      const key = bIdx<j ? `${bIdx}:${j}` : `${j}:${bIdx}`
+      if (linkedPairs.has(key)) { linked++; continue }
+      const other = ringData[j]
+      const start = exitRing(ringData[bIdx],other.bp.pos.x,other.bp.pos.z)
+      const end = exitRing(other,bp.pos.x,bp.pos.z)
+      if (!start || !end) continue
+      if (!pathClear(start.x,start.z,end.x,end.z,j,1.15)) continue
+      linkedPairs.add(key)
+      addWalkwayRibbon(start.x,start.z,end.x,end.z,1.15)
+      linked++
+    }
+
+    // 3) If still isolated near the circuit, connect cleanly to the trackside perimeter wall.
+    if (!bestRoad && !linked) {
+      let nearD2 = 85*85, nearI = -1
+      nearStations(bp.pos.x,bp.pos.z,85,i=>{
+        const c = stations[i].center
+        const d2 = (bp.pos.x-c.x)**2+(bp.pos.z-c.z)**2
+        if (d2<nearD2) { nearD2=d2; nearI=i }
+      })
+      const dist = nearI>=0 ? Math.sqrt(nearD2) : 999
+      if (nearI>=0 && dist>11 && dist<85) {
+        const st = stations[nearI]
+        const sideS = (bp.pos.x-st.center.x)*st.normal.x + (bp.pos.z-st.center.z)*st.normal.z >= 0 ? 1 : -1
+        const wallR = wallDistance(nearI*length/segments,sideS) + 2.15
+        const ex = st.center.x + st.normal.x*sideS*wallR
+        const ez = st.center.z + st.normal.z*sideS*wallR
+        const start = exitRing(ringData[bIdx],ex,ez)
+        if (start && pathClear(start.x,start.z,ex,ez,-1,1.15)) {
+          addWalkwayRibbon(start.x,start.z,ex,ez,1.15)
+        }
+      }
+    }
+  }
+
+  // Place sidewalk trees & spread mixed groves evenly across the entire city map,
+  // avoiding all roads, track, water, concrete rings, and walkways.
+  for (const {pos,kind} of pendingSidewalkTrees) {
+    if (onBuildingRing(pos,2.2) || onWalkway(pos,2.6)) continue
+    pos.y = groundHeight(pos.x,pos.z)
+    addTree(pos,kind)
+  }
+  for (let gx=-1180;gx<=1420;gx+=68) {
+    for (let gz=-1360;gz<=1400;gz+=68) {
+      const x = gx + (rand()-.5)*56
+      const z = gz + (rand()-.5)*56
+      const pos = new T.Vector3(x,0,z)
+      if (nearLandmark(pos,7) || !clearPos(pos,19) || !dry(pos,6) || onCityRoad(pos,5.5)) continue
+      if (onBuildingRing(pos,3.5) || onWalkway(pos,3.0)) continue
+      pos.y = groundHeight(x,z)
+      const palmBias = x>80 && z>195
+      addTree(pos,pickTreeKind(palmBias))
+      // Occasional small natural cluster in wide open parks/hills far from the track.
+      if (rand()<.28 && clearPos(pos,55)) {
+        const x2 = x + (rand()-.5)*22
+        const z2 = z + (rand()-.5)*22
+        const p2 = new T.Vector3(x2,0,z2)
+        if (!nearLandmark(p2,7) && clearPos(p2,22) && dry(p2,6) && !onCityRoad(p2,5.5)
+          && !onBuildingRing(p2,3.5) && !onWalkway(p2,3.0)) {
+          p2.y = groundHeight(x2,z2)
+          addTree(p2,pickTreeKind(palmBias))
+        }
+      }
+    }
+  }
+
+  for (const {pos,count} of pendingRoadBushes) {
+    if (onWalkway(pos,2.2) || onBuildingRing(pos,1.2)) continue
+    addBushCluster(pos,count)
+  }
+
   // Scatter additional bush clusters around trees in low-building parkland areas,
   // and tint the terrain mesh green where trees gather and buildings are sparse.
   for (const tp of treeSites) {
-    if (rand()>.32) continue
+    if (rand()>.28) continue
     let nearTowers = 0
     for (const site of towerSites) {
       if (site.p.distanceToSquared(tp)<62**2) nearTowers++
     }
     if (nearTowers>2) continue
     const bp = new T.Vector3(tp.x+(rand()-.5)*6, tp.y, tp.z+(rand()-.5)*6)
-    if (!clearPos(bp,12.5) || !dry(bp,3.5) || onCityRoad(bp,2.0)) continue
+    if (!clearPos(bp,12.5) || !dry(bp,3.5) || onCityRoad(bp,2.0) || onWalkway(bp,2.3) || onBuildingRing(bp,1.2)) continue
     if (!towerSites.every(site=>site.p.distanceToSquared(bp)>(site.r+2.0)**2)) continue
     addBushCluster(bp,1+Math.floor(rand()*3))
   }
@@ -1322,6 +1845,13 @@ export function createCircuit(canvas: HTMLCanvasElement) {
     )
   }
   tColAttr.needsUpdate = true
+  if (walkwayIndices.length) {
+    const wg = new T.BufferGeometry()
+    wg.setAttribute('position',new T.Float32BufferAttribute(walkwayVertices,3))
+    wg.setIndex(walkwayIndices)
+    wg.computeVertexNormals()
+    scene.add(new T.Mesh(wg,walkwayMat))
+  }
   if (vergeIndices.length) {
     const vg = new T.BufferGeometry()
     vg.setAttribute('position',new T.Float32BufferAttribute(vergeVertices,3))
@@ -1376,17 +1906,40 @@ export function createCircuit(canvas: HTMLCanvasElement) {
   const darkStreet = new T.Color(0x263147)
   const lit = new T.Color(0xf4ffff)
   const dimCityLit = new T.Color(0x8e7c5d)
-  let distance = 103
+  // Start cleanly from a standing start centered in the widened P1 pole box
+  // and blend smoothly onto the ideal dry racing line over the launch straight.
+  let distance = poleS
+  let launchSpeed = 0
+  let launching = true
+  let gridBlend = 1
   const follow = createDrone(camera,distance)
   car.rotation.order = 'YXZ'
   function draw(dt:number,phase:number,rain:number,lineWater:number,standingWater:number) {
     // As standing water lingers off-line after the groove dries, the car
     // continues easing back onto the full dry line and pushing harder.
     const carWet = T.MathUtils.lerp(lineWater,standingWater,.4)
-    // Midpoint speed keeps braking distances consistent across frame rates.
-    const speed = speedAt(advance(distance,speedAt(distance,carWet)*dt/2,carWet),carWet)
+    // Standing start launch: accelerate briskly off the line until matching race pace.
+    const targetSpeed = speedAt(distance,carWet)
+    let speed:number
+    if (launching) {
+      if (dt>0) {
+        const accel = T.MathUtils.lerp(18.5, 10.5, T.MathUtils.clamp(launchSpeed/70,0,1)) * (1-.28*carWet)
+        launchSpeed += accel*dt
+        if (launchSpeed >= targetSpeed) { launchSpeed = targetSpeed; launching = false }
+      }
+      speed = Math.min(launchSpeed, targetSpeed)
+    } else {
+      // Midpoint speed keeps braking distances consistent across frame rates.
+      speed = speedAt(advance(distance,targetSpeed*dt/2,carWet),carWet)
+    }
     distance = advance(distance,speed*dt,carWet)
     const target = positionAt(distance,carWet)
+    if (gridBlend>0) {
+      const moved = (distance-poleS+length)%length
+      gridBlend = moved>120 ? 0 : 1 - T.MathUtils.smootherstep(moved,0,120)
+      const gridPos = at(distance,poleLaneOffset,0)
+      target.lerp(gridPos,gridBlend)
+    }
     const direction = carHeading(distance,carWet)
     car.position.copy(target)
     car.rotation.y = Math.atan2(-direction.x,-direction.z)
@@ -1407,10 +1960,17 @@ export function createCircuit(canvas: HTMLCanvasElement) {
     grass.color.setHex(0x4c8a62).lerp(darkGrass,phase)
     islandGrass.color.setHex(0x3e8855).lerp(darkGrass,phase)
     concrete.color.setHex(0x778392).multiplyScalar(1-.62*phase)
+    plazaMat.color.setHex(0xaab4c0).multiplyScalar(1-.58*phase)
+    plazaCurbMat.color.setHex(0x84909e).multiplyScalar(1-.6*phase)
+    walkwayMat.color.setHex(0xb2bcc8).multiplyScalar(1-.58*phase)
+    archMats.forEach((mat,i)=>mat.color.setHex(archColors[i]).multiplyScalar(1-.48*phase))
+    archSoftMats.forEach((mat,i)=>mat.color.setHex(archSoftColors[i]).multiplyScalar(1-.38*phase))
     asphalt.color.setHex(0x6b7587).lerp(darkRoad,phase)
     streetMat.color.setHex(0x6b7587).lerp(darkStreet,phase)
-    streetLine.color.setHex(0xc9d7e6).multiplyScalar(1-.48*phase)
-    streetAmber.color.setHex(0xd1b96d).multiplyScalar(1-.48*phase)
+    streetLine.color.setHex(0xedf3fa).multiplyScalar(1-.34*phase)
+    streetAmber.color.setHex(0xf2b92e).multiplyScalar(1-.34*phase)
+    checkWhiteMat.color.setHex(0xffffff).multiplyScalar(1-.25*phase)
+    checkBlackMat.color.setHex(0x030406)
     lamp.color.setHex(0x647891).lerp(lit,T.MathUtils.smoothstep(phase,.48,.9))
     cityLamp.color.setHex(0x4b5666).lerp(dimCityLit,T.MathUtils.smoothstep(phase,.45,.92))
     cityGlow.opacity=.065*T.MathUtils.smoothstep(phase,.46,.94)
@@ -1453,5 +2013,13 @@ export function createCircuit(canvas: HTMLCanvasElement) {
     fenceTex.dispose()
     renderer.dispose()
   }
-  return {draw,dispose}
+  function compile() {
+    renderer.compile(scene,camera)
+  }
+  function warmup(phase:number) {
+    renderer.compile(scene,camera)
+    draw(0,phase,0,0,0)
+    draw(0,phase,0,0,0)
+  }
+  return {draw,compile,warmup,dispose}
 }

@@ -32,8 +32,8 @@ export default function Hero() {
       </header>
       <RaceBanner dark={dark} />
       <div className="hero">
-        <h1>Howard Wei<span>.</span></h1>
-        <p>I’m an F1 fan who loves digging into race data to see where drivers find an extra tenth.</p>
+        <h1>Howard Wei</h1>
+        <p>Computer Science student at San Jose State University, concentrations in Software Engineering and Data Analysis</p>
       </div>
     </>
   )

@@ -35,20 +35,20 @@ export function raceLighting(reflectors:T.Vector4[],tailLight:T.Vector4) {
     shader.uniforms.nightRace=night
     if (road) shader.uniforms.crossRanges={value:crossRanges}
     const roadVertex = road
-      ? 'attribute float lineOffset; attribute vec2 roadUV; varying float lane; varying vec2 streetCoord;\n'
+      ? 'attribute float lineOffset; attribute vec2 roadUV; attribute float trackEdge; varying float lane; varying vec2 streetCoord; varying float edgeHalf;\n'
       : ''
     shader.vertexShader = roadVertex+'varying vec3 surface;\n'+shader.vertexShader.replace(
       '#include <begin_vertex>',`
         #include <begin_vertex>
         surface = (modelMatrix * vec4(position,1.)).xyz;
-        ${road ? 'lane = lineOffset; streetCoord = roadUV;' : ''}
+        ${road ? 'lane = lineOffset; streetCoord = roadUV; edgeHalf = trackEdge;' : ''}
       `)
     shader.fragmentShader = `
       varying vec3 surface;
       uniform vec4 emitters[${count}];
       uniform vec3 radiance[${count}];
       uniform vec4 sparkPositions[${reflectors.length}], tailLight;
-      ${road ? `varying float lane; varying vec2 streetCoord; uniform vec2 water; uniform vec2 crossRanges[${maxCrossings}];` : ''}
+      ${road ? `varying float lane; varying vec2 streetCoord; varying float edgeHalf; uniform vec2 water; uniform vec2 crossRanges[${maxCrossings}];` : ''}
       uniform float nightRace;
     `+shader.fragmentShader.replace('#include <opaque_fragment>',`
       vec3 eye = normalize(cameraPosition-surface);
@@ -90,14 +90,21 @@ export function raceLighting(reflectors:T.Vector4[],tailLight:T.Vector4) {
         if (rs>4560.) seg=7.;
         if (rs>5260.) seg=8.;
         if (rs>6310.) seg=9.;
-        if (rs>7440.) seg=10.;
-        float bDist = 99.;
+        if (rs>7416.) seg=10.;
+        float bDist = min(rs, ${length.toFixed(1)}-rs);
         bDist = min(bDist, min(abs(rs-680.), abs(rs-1040.)));
         bDist = min(bDist, min(abs(rs-1540.), abs(rs-1900.)));
         bDist = min(bDist, min(abs(rs-2640.), abs(rs-3460.)));
         bDist = min(bDist, min(abs(rs-4560.), abs(rs-5260.)));
-        bDist = min(bDist, min(abs(rs-6310.), abs(rs-7440.)));
+        bDist = min(bDist, min(abs(rs-6310.), abs(rs-7416.)));
         float inRoad = smoothstep(8.,15.,bDist);
+        // Reduce street markings through the final roundabout corner merging into
+        // the start/finish straight so adjacent track parts never visually overlap.
+        float inFinalRoundabout = smoothstep(7388.,7404.,rs)*(1.-smoothstep(7468.,7488.,rs));
+        float inStartMerge = 1.-smoothstep(14.,30.,min(rs,${length.toFixed(1)}-rs));
+        float inGrid = smoothstep(134.,140.,rs)*(1.-smoothstep(314.,320.,rs));
+        float clearOuter = max(max(inGrid, inFinalRoundabout), inStartMerge);
+        inRoad *= (1.-clearOuter);
         for(int c=0;c<${maxCrossings};c++){
           if(crossRanges[c].y<=0.) continue;
           float ds = abs(rs-crossRanges[c].x);
@@ -105,48 +112,46 @@ export function raceLighting(reflectors:T.Vector4[],tailLight:T.Vector4) {
           inRoad *= smoothstep(crossRanges[c].y-1.2,crossRanges[c].y+1.8,ds);
         }
         float wMask = 0., yMask = 0.;
-        float edgeSolid = 1.-smoothstep(.065-fwX,.065+fwX,abs(ax-6.15));
-        if (seg<0.5 || seg>8.5 && seg<9.5) {
-          // 4-lane two-way boulevard: double amber center + dashed white lanes.
-          yMask = 1.-smoothstep(.055-fwX,.055+fwX,abs(ax-.17));
-          wMask = max((1.-smoothstep(.06-fwX,.06+fwX,abs(ax-3.25)))*dash, edgeSolid*.85);
-        } else if (seg<1.5 || seg>7.5 && seg<8.5) {
-          // One-way 3-lane avenue: offset dashed white lanes, no yellow center.
-          float shift = seg<1.5 ? 0. : .45;
-          wMask = max((1.-smoothstep(.06-fwX,.06+fwX,abs(abs(rx-shift)-2.15)))*dash, edgeSolid*.8);
-        } else if (seg<2.5 || seg>9.5) {
-          // Narrow 2-lane downtown road: single dashed amber center line.
-          yMask = (1.-smoothstep(.06-fwX,.06+fwX,ax))*dashWide;
-          wMask = edgeSolid*.7;
-        } else if (seg<3.5) {
-          // Asymmetric avenue: shifted double amber divider.
-          yMask = 1.-smoothstep(.055-fwX,.055+fwX,abs(abs(rx+1.6)-.17));
-          wMask = max((1.-smoothstep(.06-fwX,.06+fwX,abs(rx-2.3)))*dash, edgeSolid*.8);
-        } else if (seg<4.5) {
-          // Waterfront corniche: dashed white center + wide outer edge line.
-          wMask = max((1.-smoothstep(.06-fwX,.06+fwX,ax))*dashWide,
-                      1.-smoothstep(.08-fwX,.08+fwX,abs(ax-6.0)));
-        } else if (seg<5.5) {
-          // Wide rotated 4-lane avenue: dashed white lanes only.
-          wMask = max((1.-smoothstep(.06-fwX,.06+fwX,abs(ax-2.9)))*dash,
-                      (1.-smoothstep(.06-fwX,.06+fwX,ax))*dash*.7);
-        } else if (seg<6.5) {
-          // Grand straight boulevard: double white median + outer dashed lanes.
-          float dblW = 1.-smoothstep(.06-fwX,.06+fwX,abs(ax-.22));
-          float outerD = (1.-smoothstep(.06-fwX,.06+fwX,abs(ax-3.45)))*dashWide;
-          wMask = max(max(dblW, outerD), edgeSolid*.88);
+        // Normalize ALL single-car lanes across the entire circuit to a constant
+        // 1.80 m width (slightly narrower than the 1.87 m F1 car). Track width
+        // changes smoothly via edgeHalf while lane lines stay at fixed 1.80 m intervals.
+        const float LANE = 1.80;
+        float insideLane = 1.-smoothstep(edgeHalf-.62, edgeHalf-.32, ax);
+        float edgeSolid = 1.-smoothstep(.065-fwX,.065+fwX,abs(ax-(edgeHalf-.22)));
+        float evenPhase = abs(fract(ax/LANE+.5)-.5)*LANE;
+        float oddPhase = abs(fract((ax-.5*LANE)/LANE+.5)-.5)*LANE;
+        float evenLines = (1.-smoothstep(.05-fwX,.05+fwX,evenPhase))*step(.5*LANE,ax);
+        float oddLines = 1.-smoothstep(.05-fwX,.05+fwX,oddPhase);
+        if (seg<0.5 || (seg>0.5 && seg<1.5) || (seg>2.5 && seg<3.5) || (seg>6.5 && seg<7.5)) {
+          // Even-lane two-way avenues (8 or 6 lanes): double solid yellow center + 1.80 m dashed white lanes.
+          yMask = 1.-smoothstep(.052-fwX,.052+fwX,abs(ax-.14));
+          wMask = max(evenLines*dash*insideLane, edgeSolid*.92);
+        } else if (seg>5.5 && seg<6.5) {
+          // Overpass freeway straight (8 lanes): USA double solid yellow divider + 1.80 m dashed white lanes.
+          yMask = 1.-smoothstep(.055-fwX,.055+fwX,abs(ax-.14));
+          wMask = max(evenLines*dashWide*insideLane, edgeSolid*.92);
+        } else if (seg>3.5 && seg<5.5) {
+          // Waterfront corniche & sweepers (7 lanes): uniform 1.80 m one-way dashed lanes.
+          wMask = max(oddLines*dashWide*insideLane, edgeSolid*.92);
+        } else if (seg>8.5 && seg<9.5) {
+          // Underpass return straight (7 lanes): 4+3 split with double solid yellow divider on a 1.80 m lane boundary.
+          yMask = 1.-smoothstep(.05-fwX,.05+fwX,abs(abs(rx-.90)-.12));
+          float cleanOdd = oddLines*smoothstep(.24,.38,abs(rx-.90));
+          wMask = max(cleanOdd*dash*insideLane, edgeSolid*.92);
         } else {
-          // Tight urban connector: single faded white center line.
-          wMask = max((1.-smoothstep(.055-fwX,.055+fwX,ax))*.85, edgeSolid*.75);
+          // Narrow 5-lane urban connector / final straight (5 or 7 lanes): uniform 1.80 m lanes.
+          wMask = max(oddLines*dash*insideLane, edgeSolid*.92);
         }
-        float wear = (.50+.30*grit)*(.78+.22*smoothstep(.4,1.8,abs(lane)))*inRoad;
-        float markDim = 1.-.48*nightRace;
-        // Match linear-space sRGB values of streetLine (0xc9d7e6) and streetAmber (0xd1b96d)
-        // so track markings blend seamlessly into the surrounding city streets.
-        vec3 whiteMark = vec3(.58,.68,.80)*markDim;
-        vec3 amberMark = vec3(.63,.48,.15)*markDim;
-        outgoingLight = mix(outgoingLight,amberMark,yMask*wear*.64);
-        outgoingLight = mix(outgoingLight,whiteMark,wMask*wear*.66);
+        float wear = (.76+.20*grit)*(.82+.18*smoothstep(.4,1.8,abs(lane)))*inRoad;
+        float edgeWear = (.76+.20*grit)*(.82+.18*smoothstep(.4,1.8,abs(lane)));
+        float markDim = 1.-.34*nightRace;
+        // High-contrast linear-space white & traffic-yellow markings matching
+        // streetLine (0xedf3fa) and streetAmber (0xf2b92e) in both day and night.
+        vec3 whiteMark = vec3(.84,.90,.96)*markDim;
+        vec3 amberMark = vec3(.88,.58,.06)*markDim;
+        // Keep outer track edge lines crisp across the starting grid & final roundabout merge.
+        outgoingLight = mix(outgoingLight,amberMark,yMask*wear*.90);
+        outgoingLight = mix(outgoingLight,whiteMark,max(wMask*wear, edgeSolid*.92*edgeWear*clearOuter)*.88);
         outgoingLight *= 1.-.33*wetness;
         outgoingLight += vec3(.055,.084,.12)*wetness*edge*edge*(1.-nightRace);
         vec2 ray = normalize(eye.xz+vec2(.0001));

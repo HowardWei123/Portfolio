@@ -3,10 +3,10 @@ import * as T from 'three'
 // Intersection coordinates (x, z) and corner radius, all in metres.
 // Tangent arcs keep the entire stretch between two corners exactly straight.
 const layout: [number,number,number,('esses'|'kink')?][] = [
-  // Tight downtown switchback opening into a faster pair of bends.
-  [0,-215,13], [106,-124,24], [151,-323,62], [312,-280,70],
-  // Four alternating esses, opening out towards the waterfront.
-  [485,-455,78,'esses'], [378,-600,108,'esses'], [485,-755,118,'esses'], [418,-918,120,'esses'],
+  // Tight downtown switchback opening into a faster, flowing pair of bends.
+  [0,-215,13], [106,-124,24], [151,-323,76], [312,-280,90],
+  // Four alternating esses, opening progressively faster towards the waterfront.
+  [485,-455,102,'esses'], [378,-600,122,'esses'], [485,-755,140,'esses'], [418,-918,152,'esses'],
   // Long waterfront sweep and a flat-out change of direction.
   [570,-1135,149], [790,-1065,148], [854,-870,175], [803,-684,190],
   // A second set of faster esses on the approach to the crossover.
@@ -156,9 +156,39 @@ function smoothBend(index: number, radius: number, values = curvature) {
 }
 const step = length/samples
 
+export const laneWidth = 1.8
+// City-street segment lane counts across the lap (every lane is identically 1.80 m
+// wide, slightly narrower than the 1.87 m F1 car; minimum 5 lanes = 9.0 m >= 3 cars).
+const widthSegs:[number,number][] = [
+  [0,8],[680,6],[1040,5],[1540,6],[1900,7],[2640,7],
+  [3460,8],[4560,6],[5260,5],[6310,7],[7440,7],
+]
+export function segLanesAt(s:number) {
+  const u = (s%length+length)%length
+  let lanes = widthSegs[0][1]
+  for (const [start,count] of widthSegs) {
+    if (u>=start) lanes = count
+  }
+  return lanes
+}
+export function roadHalfAt(s:number) {
+  const u = (s%length+length)%length
+  const trans = 55
+  let sum = 0, wSum = 0
+  // Smooth closed-loop Gaussian average of segment half-widths so track walls
+  // always flare gradually between street lane counts.
+  const rad = Math.ceil(trans*2)
+  for (let d=-rad;d<=rad;d+=5) {
+    const wt = Math.exp(-.5*(d/(trans*.55))**2)
+    sum += wt*(segLanesAt(u+d)*laneWidth*.5)
+    wSum += wt
+  }
+  return sum/wSum
+}
 export const roadEdge = 6.5
-export const kerbCenter = 7
+export const kerbOffset = .5
 export const kerbHalfWidth = .39
+export const kerbCenter = 7
 // Short connectors belong to the same sequence, irrespective of turn direction.
 const approachLength = 110
 
@@ -195,10 +225,46 @@ const sweeperChain = new Int8Array(samples)
 }
 
 // Solve a smooth minimum-curvature racing line across the entire closed lap at
-// once. In the dry, tyres may ride onto painted kerbs where walls open up while
-// staying clear of bare walls (±5.82 m); in the wet the car stays well clear (±4.2 m).
+// once. Width follows roadHalfAt(s) so walls can funnel smoothly between street
+// lane counts. In the dry, tyres may ride deep onto painted kerbs at corner
+// apexes and exits while staying strictly clear of all barrier walls.
 function buildRacingLine(wet:boolean) {
-  const limit = wet ? 4.2 : 5.82
+  const limitL = new Float64Array(samples)
+  const limitR = new Float64Array(samples)
+  const rawL = new Float64Array(samples).fill(0)
+  const rawR = new Float64Array(samples).fill(0)
+  if (!wet) {
+    sections.forEach((c,j) => {
+      const next = sections[(j+1)%sections.length]
+      const apexArr = -c.sign > 0 ? rawR : rawL
+      const outArr = c.sign > 0 ? rawR : rawL
+      for (let i=0;i<samples;i++) {
+        const s = i*step
+        for (const u of [s-length,s,s+length]) {
+          if (u>=c.entry-10 && u<=c.exit+10) apexArr[i] = 1
+          if (next.straight>25 && u>=c.exit-6 && u<=c.exit+Math.min(50,next.straight*.7)) outArr[i] = 1
+        }
+      }
+    })
+  }
+  const radK = Math.round(18/step)
+  for (let i=0;i<samples;i++) {
+    const half = roadHalfAt(i*step)
+    const bareLim = wet ? Math.max(2.6, half-2.15) : half - .68
+    const kerbLim = wet ? bareLim : half - .22
+    let sL = 0, sR = 0, wT = 0
+    if (!wet) {
+      for (let j=-radK;j<=radK;j++) {
+        const w = Math.exp(-.5*(j/(radK*.45))**2)
+        sL += w*rawL[(i+j+samples)%samples]
+        sR += w*rawR[(i+j+samples)%samples]
+        wT += w
+      }
+    }
+    limitL[i] = wet ? bareLim : T.MathUtils.lerp(bareLim, kerbLim, T.MathUtils.smoothstep(sL/wT,.35,.9))
+    limitR[i] = wet ? bareLim : T.MathUtils.lerp(bareLim, kerbLim, T.MathUtils.smoothstep(sR/wT,.35,.9))
+  }
+  const clampLine = (v:number, i:number) => T.MathUtils.clamp(v, -limitL[i], limitR[i])
   const x = new Float64Array(samples)
   const centers = Array.from({length:samples},(_,i)=>point(i*step))
   const normals = Array.from({length:samples},(_,i)=>right(i*step))
@@ -233,7 +299,7 @@ function buildRacingLine(wet:boolean) {
           const corr = 2*k[i]-k[a]-k[b]
           const lap = .5*(x[(i+samples-1)%samples]+x[(i+1)%samples])-x[i]
           const next = x[i] + corr*sc[i]*.035 + lapWeight*lap
-          x[i] = T.MathUtils.clamp(next,-limit,limit)
+          x[i] = clampLine(next,i)
         }
         sync()
       }
@@ -249,7 +315,7 @@ function buildRacingLine(wet:boolean) {
   // instead of swinging wide and back between each consecutive bend.
   // Smooth the curve's offset directly with a wide Gaussian inside the chain
   // so the car never bounces outward on the short straight connectors.
-  const hold = wet ? 3.5 : 4.8
+  const hold = wet ? 3.5 : 5.45
   const target = new Float64Array(x)
   const rad = Math.round(95/step)
   for (let i=0;i<samples;i++) {
@@ -261,7 +327,7 @@ function buildRacingLine(wet:boolean) {
       sum += g*x[(i+j+samples)%samples]
       wt += g
     }
-    target[i] = T.MathUtils.clamp(T.MathUtils.lerp(sum/wt,inside*hold,.62),-limit,limit)
+    target[i] = clampLine(T.MathUtils.lerp(sum/wt,inside*hold,.62),i)
   }
   for (let i=0;i<samples;i++) {
     if (!sweeperChain[i]) continue
@@ -277,7 +343,7 @@ function buildRacingLine(wet:boolean) {
   sync()
   const points = Array.from({length:samples},(_,i)=>new T.Vector3(px[i],centers[i].y,pz[i]))
   const line = new T.CatmullRomCurve3(points,true,'catmullrom')
-  return {line,outside:limit,apexOffset:limit}
+  return {line,outside:6.98,apexOffset:6.98}
 }
 
 function averagePath(points:T.Vector3[],i:number,sigma:number) {
@@ -562,28 +628,29 @@ export function straightAero(s:number,rain=0) {
   return long*(1-T.MathUtils.smoothstep(rain,.25,.75))
 }
 
-// Kerbs follow the driven apex, not the midpoint of the road arc. On the
-// opposite side reserve short runs for braking and tracking out on exit.
+// Kerbs always frame every corner apex (starting slightly before turn-in so
+// they are unmistakably visible down the straight prior), plus exit track-out
+// and braking-zone kerbs on the opposite edge.
 export const kerbZones = sections.flatMap((c,j) => {
-  let first = Infinity, last = -Infinity
+  let first = c.entry, last = c.exit
   for(let s=c.entry;s<c.exit;s++) {
     const inside = -c.sign*racingLine.getPoint(wrap(s)).sub(point(s)).dot(right(s))
-    if(inside>roadEdge-2.1) {
+    if(inside>roadHalfAt(s)-2.6) {
       first = Math.min(first,s)
-      last = s
+      last = Math.max(last,s)
     }
   }
-  const zones = first<=last ? [{side:-c.sign, start:first-6, end:last+6}] : []
+  const zones = [{side:-c.sign, start:Math.max(0,first-12), end:last+12}]
   const next = sections[(j+1)%sections.length]
   if(next.straight>25) {
-    zones.push({side:c.sign,start:c.exit-4,end:c.exit+Math.min(50,next.straight*.7)})
+    zones.push({side:c.sign,start:c.exit-6,end:c.exit+Math.min(52,next.straight*.7)})
   }
   const brake = Math.ceil((c.entry-c.straight)/speedStep)
   if(c.straight>=approachLength) {
     for(let i=brake;i<steeringPeaks[j];i++){
       if(speeds[i+1]>=speeds[i]) continue
       const s = i*speedStep
-      zones.push({side:c.sign,start:s-6,end:s+32})
+      zones.push({side:c.sign,start:s-10,end:s+38})
       break
     }
   }

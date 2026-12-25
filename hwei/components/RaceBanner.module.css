@@ -7,7 +7,57 @@
   overflow: hidden;
   box-shadow: 0 10px 24px #25466620;
 }
-.banner canvas, .banner > svg { position: absolute; inset: 0; width: 100%; height: 100% }
+.banner canvas, .banner > svg { position: absolute; inset: 0; width: 100%; height: 100%; transition: opacity .35s ease }
+.loading {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(180deg, #0b1324 0%, #101b32 100%);
+  transition: opacity .22s ease, visibility .22s ease;
+}
+.loading[data-dark="false"] {
+  background: linear-gradient(180deg, #0f1b33 0%, #182b4d 100%);
+}
+.loaded {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.gantry {
+  display: flex;
+  align-items: center;
+  gap: .7rem;
+  padding: .75rem 1.05rem;
+  border-radius: .75rem;
+  background: #080d17;
+  border: 1px solid #26344d;
+  box-shadow: 0 12px 32px #00000080, inset 0 1px 0 #ffffff18;
+}
+.pod {
+  display: flex;
+  flex-direction: column;
+  gap: .42rem;
+  padding: .34rem .3rem;
+  border-radius: .42rem;
+  background: #141b28;
+  border: 1px solid #29364c;
+}
+.pod i {
+  display: block;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #2b1114;
+  box-shadow: inset 0 2px 4px #000000a0;
+  transition: background-color .06s ease, box-shadow .06s ease;
+}
+.pod i.lit {
+  background: radial-gradient(circle at 38% 35%, #ff8a8a 0%, #ff2626 48%, #b80000 100%);
+  box-shadow: 0 0 14px #ff2b2bcc, 0 0 28px #ff1a1a70, inset 0 1px 3px #ffbcbc99;
+}
 .banner button {
   position: absolute;
   top: 10px;

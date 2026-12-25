@@ -9,6 +9,8 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
   const [rain, setRain] = useState(false)
   const [available, setAvailable] = useState(false)
   const [fallback, setFallback] = useState(false)
+  const [lights, setLights] = useState(0)
+  const [lightsOut, setLightsOut] = useState(false)
   const canvas = useRef<HTMLCanvasElement>(null)
   const lens = useRef<HTMLDivElement>(null)
 
@@ -28,63 +30,140 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
     }
     let disposed = false
     let cleanup: (()=>void) | undefined
-    import('./circuit').then(({createCircuit})=>{
-      if (disposed) return
-      const race = createCircuit(element)
-      let last = 0, frame = 0, weather = 0, residue = 0
-      let lineWater = 0, standingWater = 0
-      const style = getComputedStyle(document.documentElement)
-      const draw = (time:number) => {
-        const elapsed = last ? (time-last)/1000 : 0
-        const dt = Math.min(elapsed,.05)
-        last=time
-        const phase = Number(style.getPropertyValue('--night')) || 0
-        const moving = element.dataset.playing === 'true'
-        // Rain clears before the surface. Tyres clear the racing line
-        // while water remains on the less travelled parts of the road.
-        const raining = element.dataset.rain==='true'
-        weather = Math.max(0,Math.min(1,weather+(raining?1:-1)*elapsed/9))
-        lineWater = raining ? Math.min(1,lineWater+elapsed/9) : Math.max(0,lineWater-elapsed/17)
-        standingWater = raining ? Math.min(1,standingWater+elapsed/9) : Math.max(0,standingWater-elapsed/32)
-        const rain = ease(weather)
-        residue = Math.max(rain,residue-elapsed/15)
-        if(lens.current) lens.current.style.opacity=String(residue)
-        race.draw(moving ? dt : 0,phase,rain,ease(lineWater),ease(standingWater))
-        const changing = raining ? weather<1 : standingWater>0 || residue>0
-        frame = moving || changing || (phase>0 && phase<1) ? requestAnimationFrame(draw) : 0
-      }
-      const wake = () => {
-        if (!frame) {
-          last=0
-          frame=requestAnimationFrame(draw)
-        }
-      }
-      const observer = new MutationObserver(wake)
-      observer.observe(element,{attributes:true,attributeFilter:['data-playing','data-dark','data-rain']})
-      // Coalesce resize events with the next frame, including when paused.
-      const resize = new ResizeObserver(wake)
-      resize.observe(element)
-      document.documentElement.addEventListener('transitionstart',wake)
-      document.documentElement.addEventListener('transitionend',wake)
-      setAvailable(true)
-      cleanup=()=>{
-        cancelAnimationFrame(frame)
-        observer.disconnect()
-        resize.disconnect()
-        document.documentElement.removeEventListener('transitionstart',wake)
-        document.documentElement.removeEventListener('transitionend',wake)
-        race.dispose()
-      }
-    }).catch(() => {
-      if (!disposed) setFallback(true)
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const style = getComputedStyle(document.documentElement)
+    const timers:number[] = []
+    const rafs:number[] = []
+    let launched = reduced
+    let startWake: (()=>void) | undefined
+
+    const yieldPaint = () => new Promise<void>(resolve => {
+      const r = requestAnimationFrame(() => {
+        const t = window.setTimeout(resolve, 0)
+        timers.push(t)
+      })
+      rafs.push(r)
     })
-    return ()=>{ disposed=true; cleanup?.() }
+
+    // Start fetching the circuit module asynchronously right away (non-blocking)
+    // so it is already downloaded by the time the 5 red lights finish counting.
+    const modulePromise = import('./circuit')
+
+    // Real-F1-style cadence: rock-solid identical intervals for 0 -> 1 -> 2 -> 3 -> 4 -> 5,
+    // then hold on ALL 5 red lights while the track builds, compiles WebGL shaders,
+    // and warms up frames — and press "LIGHTS OUT" (0) the instant it is ready to go.
+    const lightStepMs = 820
+    const minHoldMs = 520
+
+    const waitMs = (ms:number) => new Promise<void>(resolve => {
+      timers.push(window.setTimeout(resolve, ms))
+    })
+
+    const boot = async () => {
+      try {
+        if (!reduced) {
+          // Strict metronomic 0 -> 1 -> 2 -> 3 -> 4 -> 5 sequence with ZERO
+          // heavy main-thread work running between lights.
+          for (let n=1;n<=5;n++) {
+            await waitMs(lightStepMs)
+            if (disposed) return
+            setLights(n)
+            await yieldPaint()
+            if (disposed) return
+          }
+        }
+
+        // Now all 5 red lights are solidly illuminated: run the track build,
+        // shader compilation, and warmup renders invisibly behind the 5-light hold.
+        const holdStart = performance.now()
+        const {createCircuit} = await modulePromise
+        if (disposed) return
+        const race = createCircuit(element)
+        if (disposed) { race.dispose(); return }
+        let last = 0, frame = 0, weather = 0, residue = 0
+        let lineWater = 0, standingWater = 0
+        const draw = (time:number) => {
+          const elapsed = last ? (time-last)/1000 : 0
+          const dt = Math.min(elapsed,.033)
+          last=time
+          const phase = Number(style.getPropertyValue('--night')) || 0
+          const moving = launched && element.dataset.playing === 'true'
+          // Rain clears before the surface. Tyres clear the racing line
+          // while water remains on the less travelled parts of the road.
+          const raining = element.dataset.rain==='true'
+          weather = Math.max(0,Math.min(1,weather+(raining?1:-1)*elapsed/9))
+          lineWater = raining ? Math.min(1,lineWater+elapsed/9) : Math.max(0,lineWater-elapsed/17)
+          standingWater = raining ? Math.min(1,standingWater+elapsed/9) : Math.max(0,standingWater-elapsed/32)
+          const rain = ease(weather)
+          residue = Math.max(rain,residue-elapsed/15)
+          if(lens.current) lens.current.style.opacity=String(residue)
+          race.draw(moving ? dt : 0,phase,rain,ease(lineWater),ease(standingWater))
+          const changing = raining ? weather<1 : standingWater>0 || residue>0
+          frame = moving || changing || (phase>0 && phase<1) ? requestAnimationFrame(draw) : 0
+        }
+        const wake = () => {
+          if (!frame) {
+            last=0
+            frame=requestAnimationFrame(draw)
+          }
+        }
+        const observer = new MutationObserver(wake)
+        observer.observe(element,{attributes:true,attributeFilter:['data-playing','data-dark','data-rain']})
+        // Coalesce resize events with the next frame, including when paused.
+        const resize = new ResizeObserver(wake)
+        resize.observe(element)
+        document.documentElement.addEventListener('transitionstart',wake)
+        document.documentElement.addEventListener('transitionend',wake)
+        cleanup=()=>{
+          cancelAnimationFrame(frame)
+          observer.disconnect()
+          resize.disconnect()
+          document.documentElement.removeEventListener('transitionstart',wake)
+          document.documentElement.removeEventListener('transitionend',wake)
+          race.dispose()
+        }
+        const initPhase = Number(style.getPropertyValue('--night')) || 0
+        race.compile()
+        race.draw(0, initPhase, 0, 0, 0)
+        race.draw(0, initPhase, 0, 0, 0)
+        startWake = () => {
+          last = performance.now()
+          wake()
+        }
+
+        // Wait any remaining minimum hold time if the machine loaded very fast.
+        if (!reduced) {
+          const remaining = minHoldMs - (performance.now() - holdStart)
+          if (remaining > 0) {
+            await waitMs(remaining)
+            if (disposed) return
+          }
+        }
+
+        // LIGHTS OUT AND AWAY WE GO!
+        launched = true
+        setLights(0)
+        setLightsOut(true)
+        setAvailable(true)
+        startWake()
+      } catch {
+        if (!disposed) setFallback(true)
+      }
+    }
+    void boot()
+
+    return ()=>{
+      disposed=true
+      timers.forEach(id=>clearTimeout(id))
+      rafs.forEach(id=>cancelAnimationFrame(id))
+      cleanup?.()
+    }
   }, [])
 
   return (
     <div className={styles.banner} role="group"
       aria-label={`A drone follows a blue Formula 1 car around a circuit ${dark ? 'under floodlights' : 'in daylight'}.`}>
-      <svg viewBox="0 0 900 260" preserveAspectRatio="xMidYMin slice" aria-hidden>
+      {fallback && <svg viewBox="0 0 900 260" preserveAspectRatio="xMidYMin slice" aria-hidden>
         <defs>
           <linearGradient id="sky" x2="0" y2=".43">
             <stop stopColor={dark ? '#050c29' : '#4799ef'}/><stop offset="1" stopColor={dark ? '#344882' : '#d4f3ff'}/>
@@ -108,13 +187,23 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
           <circle cx="550" cy="34" r="27" opacity=".1"/>
           <circle cx="550" cy="34" r="17"/>
         </g>
-        {fallback && <>
-          <rect y="138" width="900" height="122" fill={dark ? '#16243f' : '#637187'}/>
-          <path stroke="#d5e8ff" strokeWidth="10" strokeDasharray="40 40" d="M0 157h900M0 247h900"/>
-          <Racer/>
-        </>}
-      </svg>
-      <canvas ref={canvas} data-playing={playing} data-dark={dark} data-rain={rain} aria-hidden/>
+        <rect y="138" width="900" height="122" fill={dark ? '#16243f' : '#637187'}/>
+        <path stroke="#d5e8ff" strokeWidth="10" strokeDasharray="40 40" d="M0 157h900M0 247h900"/>
+        <Racer/>
+      </svg>}
+      <canvas ref={canvas} data-playing={playing} data-dark={dark} data-rain={rain}
+        style={{opacity: available ? 1 : 0}} aria-hidden/>
+      <div className={`${styles.loading} ${lightsOut || fallback ? styles.loaded : ''}`}
+        data-dark={dark} role="status" aria-live="polite" aria-hidden={lightsOut || fallback}>
+        <div className={styles.gantry} aria-label="Five red lights race start countdown">
+          {Array.from({length:5},(_,i)=>(
+            <span key={i} className={styles.pod}>
+              <i className={lights>i ? styles.lit : undefined}/>
+              <i className={lights>i ? styles.lit : undefined}/>
+            </span>
+          ))}
+        </div>
+      </div>
       <div ref={lens} className={styles.lens} aria-hidden>
         {Array.from({length:5},(_,i)=>
           <i key={i} style={{left:`${(i*37+7)%94}%`,width:1.5+i%3*.5,height:10+i%4*3,

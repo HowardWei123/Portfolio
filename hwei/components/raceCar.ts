@@ -7,18 +7,25 @@ export function makeCar(reflections: (shader:T.WebGLProgramParametersWithUniform
   const car = new T.Group()
   const body = new T.Group()
   car.add(body)
-  const blue = new T.MeshPhongMaterial({color: 0x041448, shininess: 78, specular: 0x4166bd})
-  // A blue edge reflection follows the viewing angle on the curved bodywork.
+  // Simplified RB22-inspired livery: deep metallic cobalt-blue bodywork,
+  // crisp white replacing the yellow accents (nose spine, airbox/roll-hoop,
+  // halo, wing edge trims), subtle bold red racing accents, no sponsors/logos.
+  const blue = new T.MeshPhongMaterial({color: 0x061b5e, shininess: 92, specular: 0x5684e8})
+  // An iridescent royal-blue edge reflection follows the viewing angle.
   blue.onBeforeCompile = shader => {
     shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `
       float grazing = 1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
-      outgoingLight += vec3(.003,.038,.235) * pow(grazing, 2.6);
+      outgoingLight += vec3(.018,.098,.38) * pow(grazing, 2.2);
       #include <opaque_fragment>
     `)
     reflections(shader)
   }
+  const liveryWhite = new T.MeshPhongMaterial({color: 0xf4f7fc, shininess: 68, specular: 0xffffff})
+  const liveryRed = new T.MeshPhongMaterial({color: 0xe01c28, shininess: 72, specular: 0xff8088})
+  const helmetRed = new T.MeshPhongMaterial({color: 0xd91a24, shininess: 95, specular: 0xff9b9b})
+  const visor = new T.MeshPhongMaterial({color: 0x0c1322, shininess: 120, specular: 0x8cc2ff})
   const carbon = new T.MeshPhongMaterial({color: 0x10182d})
-  const trim = new T.MeshPhongMaterial({color: 0x164396, specular: 0x70aeff})
+  const trim = new T.MeshPhongMaterial({color: 0x1c52b8, specular: 0x7eb8ff})
   const tread = {value:0}
   const wetBlue = new T.Color(0x168bff)
   const stripe = new T.MeshBasicMaterial({color:0xf0f4fc})
@@ -76,18 +83,42 @@ export function makeCar(reflections: (shader:T.WebGLProgramParametersWithUniform
   shell([[-2.72,.076,.18,.115],[-2.38,.107,.24,.145],[-1.45,.185,.435,.225],
     [-.79,.27,.53,.19],[-.43,.31,.56,.14],[-.29,.6,.56,.23],[-.13,.66,.585,.17],
     [.22,.625,.525,.13],[.75,.46,.39,.13],[1.28,.275,.3,.13],[1.92,.18,.27,.13]],blue)
+  // Crisp white nose tip & upper spine (replacing RB22 yellow nose section).
+  shell([[-2.71,.078,.196,.165],[-2.36,.106,.256,.218],[-1.55,.155,.418,.372],
+    [-1.08,.182,.49,.448]],liveryWhite)
+  // Deep cobalt engine cowling base with signature white airbox/roll-hoop shroud.
   shell([[.01,.18,.56,.32],[.19,.176,.94,.38],[.34,.18,.974,.37],
     [.66,.192,.9,.29],[1.25,.157,.69,.23],[1.88,.09,.53,.2]],blue)
+  shell([[.04,.184,.92,.73],[.21,.182,.976,.76],[.42,.184,.986,.74],
+    [.76,.155,.885,.69]],liveryWhite)
+  // Bold minimalist red racing stripe along upper engine cover / fin & flanks.
+  shell([[.46,.07,.978,.86],[1.15,.046,.76,.62],[1.78,.024,.56,.44]],liveryRed)
+  for (const side of [-1,1]) {
+    box(liveryRed,side*.175,.79,.66,.024,.095,.72).rotation.x = .26
+    box(liveryWhite,side*.56,.425,.05,.05,.045,.92).rotation.y = side*.14
+    box(liveryRed,side*.55,.47,.06,.042,.038,.86).rotation.y = side*.14
+    box(liveryRed,side*.15,.36,-1.68,.038,.024,.88).rotation.x = -.2
+  }
+  // White front/rear wing accent strips & sleek white halo (matching RB22 photo).
   box(carbon,0,.83,.176,.215,.115,.04)
   box(carbon,0,.6,-.29,.51,.12,.67)
-  const helmet = new T.Mesh(new T.SphereGeometry(.195,20,12),silver)
+  // Red driver helmet with dark tinted visor inside the cockpit.
+  const helmet = new T.Mesh(new T.SphereGeometry(.195,20,12),helmetRed)
   helmet.position.set(0,.663,-.3)
   body.add(helmet)
-  const halo = new T.Mesh(new T.TorusGeometry(.325,.034,8,32),carbon)
+  const visorMesh = new T.Mesh(new T.CylinderGeometry(.198,.198,.072,20,1,true,Math.PI*.72,Math.PI*.56),visor)
+  visorMesh.position.set(0,.675,-.3)
+  body.add(visorMesh)
+  // Primary blue halo with an ultra-thin crisp white pinstripe running along the top.
+  const halo = new T.Mesh(new T.TorusGeometry(.325,.034,8,32),blue)
   halo.rotation.x = Math.PI/2
   halo.position.set(0,.78,-.29)
   body.add(halo)
-  box(carbon,0,.66,-.6,.05,.24,.05)
+  const haloStripe = new T.Mesh(new T.TorusGeometry(.325,.0065,6,36),liveryWhite)
+  haloStripe.rotation.x = Math.PI/2
+  haloStripe.position.set(0,.811,-.29)
+  body.add(haloStripe)
+  box(blue,0,.66,-.6,.05,.24,.05)
   box(blue,0,.13,-2.53,1.76,.05,.39)
   // Front wing active aero flaps hinged at the mainplane trailing edge;
   // in Straight Mode they drop flat to shed front downforce and drag.
@@ -97,7 +128,7 @@ export function makeCar(reflections: (shader:T.WebGLProgramParametersWithUniform
   fw1.position.set(0,.035,.07)
   fw1.scale.set(1.73,.026,.145)
   fw1.rotation.x = -.22
-  const fw2 = new T.Mesh(cube,blue)
+  const fw2 = new T.Mesh(cube,liveryWhite)
   fw2.position.set(0,.075,.17)
   fw2.scale.set(1.65,.027,.12)
   fw2.rotation.x = -.32
@@ -115,8 +146,8 @@ export function makeCar(reflections: (shader:T.WebGLProgramParametersWithUniform
   rwMain.position.set(0,-.049,-.076)
   rwMain.scale.set(1.32,.033,.18)
   rwMain.rotation.x = -.49
-  const rwTrim = new T.Mesh(cube,trim)
-  rwTrim.scale.set(1.32,.014,.026)
+  const rwTrim = new T.Mesh(cube,liveryWhite)
+  rwTrim.scale.set(1.32,.016,.028)
   rearFlap.add(rwMain,rwTrim)
   body.add(rearFlap)
   const rainLight = new T.MeshBasicMaterial({color:0xff3422})

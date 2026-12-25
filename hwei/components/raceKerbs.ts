@@ -1,12 +1,13 @@
 import * as T from 'three'
-import {at,kerbCenter,kerbHalfWidth,kerbZones,length,point,right,roadEdge} from './raceRoute'
+import {at,kerbHalfWidth,kerbOffset,kerbZones,length,point,right,roadHalfAt} from './raceRoute'
 
 // Extend the level back of the kerb under the rail, including at panel joins.
-const outer = 8.05
+const bareMargin = .88
+const kerbMargin = 1.55
 const bevel = .27
 
-// Precompute smooth closed-loop wall distance profiles so barriers never
-// zig-zag sharply in and out around consecutive kerb zones.
+// Precompute smooth closed-loop wall distance profiles following roadHalfAt(s)
+// so barriers funnel smoothly between lane counts and never zig-zag around kerbs.
 const wallSamples = Math.round(length/2)
 const wallStep = length/wallSamples
 function buildWallProfile(side:number) {
@@ -20,7 +21,8 @@ function buildWallProfile(side:number) {
         gap = Math.min(gap,Math.max(zone.start-u,u-zone.end,0))
       }
     }
-    raw[i] = T.MathUtils.lerp(8.05,7.38,T.MathUtils.smootherstep(gap,12,36))
+    const edge = roadHalfAt(s)
+    raw[i] = edge + T.MathUtils.lerp(kerbMargin,bareMargin,T.MathUtils.smootherstep(gap,12,36))
   }
   // Wide Gaussian filter removes every abrupt wall kink along straights and corners
   // while pre-expanding the kerb plateau guarantees full clearance over kerbs.
@@ -50,11 +52,11 @@ export function wallDistance(s:number,side:number) {
 }
 
 // A ramp up from the asphalt, with a shallow rib across each painted block.
-function height(s:number,x:number,zone:typeof kerbZones[number]) {
+function height(s:number,x:number,edge:number,zone:typeof kerbZones[number]) {
   const endRamp = Math.min(1,(s-zone.start)/3,(zone.end-s)/3)
-  const across = Math.min(1,(x-roadEdge)/bevel)
+  const across = Math.min(1,(x-edge)/bevel)
   const ridge = 1-Math.abs((s-zone.start)%2-1)
-  return (.074+.026*ridge)*endRamp*across
+  return (.095+.032*ridge)*endRamp*across
 }
 
 export function makeKerbs(paint:T.Material,blue:T.Material) {
@@ -65,8 +67,9 @@ export function makeKerbs(paint:T.Material,blue:T.Material) {
     for(let s=start;s<end;s++) {
       const index = vertices.length/3
       for(const station of [s,Math.min(end,s+1)]) {
-        for(const x of [roadEdge,roadEdge+bevel,kerbCenter+kerbHalfWidth,outer]) {
-          const p = at(station,side*x,height(station,x,zone))
+        const edge = roadHalfAt(station)
+        for(const x of [edge,edge+bevel,edge+kerbOffset+kerbHalfWidth,edge+kerbMargin]) {
+          const p = at(station,side*x,height(station,x,edge,zone))
           vertices.push(p.x,p.y,p.z)
         }
       }
@@ -97,13 +100,14 @@ export function wheelLift(station:number,contact:T.Vector3) {
   }
   const offset = contact.clone().sub(point(s)).dot(right(s))
   const x = Math.abs(offset)
-  if(x<=roadEdge || x>=outer) return 0
+  const edge = roadHalfAt(s)
+  if(x<=edge || x>=edge+kerbMargin) return 0
   const side = Math.sign(offset)
   s = (s+length)%length
   for(const zone of kerbZones) {
     if(zone.side!==side) continue
     const u = s<zone.start ? s+length : s
-    if(u>=zone.start && u<=zone.end) return height(u,x,zone)
+    if(u>=zone.start && u<=zone.end) return height(u,x,edge,zone)
   }
   return 0
 }

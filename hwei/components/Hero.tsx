@@ -1,83 +1,62 @@
-'use client';
+import RaceBanner from './race/RaceBanner'
+import { useEffect, useSyncExternalStore } from 'react'
 
-import { useState, useEffect } from 'react';
+function subscribeTheme(callback: () => void) {
+  window.addEventListener('storage', callback)
+  window.addEventListener('theme-change', callback)
+  return () => {
+    window.removeEventListener('storage', callback)
+    window.removeEventListener('theme-change', callback)
+  }
+}
 
-const Hero = () => {
-  const [isVisible, setIsVisible] = useState(false);
+function getThemeSnapshot() {
+  return (localStorage.getItem('theme') ?? 'light') === 'dark'
+}
+
+function getServerThemeSnapshot() {
+  return false
+}
+
+export default function Hero() {
+  const dark = useSyncExternalStore(
+    subscribeTheme,
+    getThemeSnapshot,
+    getServerThemeSnapshot,
+  )
 
   useEffect(() => {
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (entry.isIntersecting) {
-          setIsVisible(true);
-        }
-      },
-      { threshold: 0.1 }
-    );
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+  }, [dark])
 
-    const element = document.getElementById('home');
-    if (element) {
-      observer.observe(element);
-    }
-
-    return () => {
-      if (element) {
-        observer.unobserve(element);
-      }
-    };
-  }, []);
-
-  const scrollToSection = (sectionId: string) => {
-    const element = document.getElementById(sectionId);
-    if (element) {
-      element.scrollIntoView({ behavior: 'smooth' });
-    }
-  };
+  function toggleTheme() {
+    document.documentElement.dataset.animateTheme = 'true'
+    const next = dark ? 'light' : 'dark'
+    document.documentElement.dataset.theme = next
+    localStorage.setItem('theme', next)
+    window.dispatchEvent(new Event('theme-change'))
+  }
 
   return (
-    <section id="home" className="relative min-h-screen flex overflow-hidden pt-16">
-      <div className="flex justify-center items-center z-10 container-max section-padding text-center">
-        <div className={`backdrop-blur-xl border border-cyan-400/50 rounded-2xl p-6 md:p-8 lg:p-10 backdrop-opacity-90 transition-opacity duration-1000
-          ${isVisible ? 'opacity-100' : 'opacity-0'}`}
-        >
-          {/* Greeting */}
-          <p className="text-base md:text-lg lg:text-xl text-cyan-400 font-medium mb-2 md:mb-4">
-            Hello, I&apos;m
-          </p>
-          {/* Name */}
-          <h1 className="text-3xl md:text-4xl lg:text-5xl xl:text-6xl font-bold mb-4 md:mb-6">
-            <span className="gradient-text">Howard Wei</span>
-          </h1>
-          {/* Title */}
-          <h2 className="text-lg md:text-xl lg:text-2xl xl:text-3xl text-slate-300 mb-6 md:mb-8 font-medium">
-            Computer Science Student at{' '}
-            <span className="bg-gradient-to-r from-blue-600 to-yellow-500 bg-clip-text text-transparent font-bold">
-              San Jose State University
-            </span>
-          </h2>
-          {/* Description */}
-          <p className="text-sm md:text-base lg:text-lg xl:text-xl text-slate-300 max-w-4xl mx-auto mb-8 md:mb-12 leading-relaxed">
-            Specialized in fullstack development, artifical intelligence, and data science.
-          </p>
-          {/* CTA Buttons */}
-          <div className="flex flex-col sm:flex-row gap-3 md:gap-4 justify-center items-center">
-            <button
-              onClick={() => scrollToSection('projects')}
-              className="px-6 py-3 sm:px-8 md:py-4 bg-gradient-to-r text-sm md:text-base from-blue-600/80 to-cyan-600/80 hover:from-blue-700 hover:to-cyan-700 text-white font-semibold rounded-lg transition-all duration-300 transform hover:scale-105 shadow-lg hover:shadow-xl"
-            >
-              View My Work
-            </button>
-            <button
-              onClick={() => scrollToSection('contact')}
-              className="px-6 py-3 sm:px-8 md:py-4 border-2 text-sm md:text-base border-cyan-400 text-cyan-400 hover:bg-cyan-400 hover:text-slate-900 font-semibold rounded-lg transition-all duration-300 transform hover:scale-105"
-            >
-              Get In Touch
-            </button>
-          </div>
-        </div>
+    <>
+      <header>
+        <a href="mailto:howardwei21@gmail.com">Email</a>
+        <a href="https://github.com/HowardWei123">GitHub</a>
+        <a href="https://www.linkedin.com/in/weihoward">LinkedIn</a>
+        <a href="/Howard_Wei_resume.pdf" target="_blank" rel="noopener noreferrer">Résumé <span aria-hidden>↗</span></a>
+        <button aria-label="Dark mode" aria-pressed={dark} onClick={toggleTheme}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+            {dark ? <><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></> :
+              <path d="M21 14A9 9 0 0 1 10 3a8 8 0 0 0 11 11Z"/>}
+          </svg>
+        </button>
+      </header>
+      <RaceBanner dark={dark} />
+      <div className="hero">
+        <h1>Howard Wei</h1>
+        <p>Computer Science Student at San Jose State University</p>
+        <p>Concentrations in Software Engineering, Machine Learning, and Data Analysis</p>
       </div>
-    </section>
-  );
-};
-
-export default Hero;
+    </>
+  )
+}

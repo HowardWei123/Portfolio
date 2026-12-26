@@ -1,0 +1,118 @@
+.banner {
+  position: relative;
+  flex-shrink: 0;
+  width: 100%;
+  height: clamp(min(43cqw, 5.25rem), 26dvh, min(42cqw, 24rem));
+  margin-top: clamp(.375rem, 1.8dvh, 1.5rem);
+  border-radius: clamp(.8rem, 3cqw, 1.5rem);
+  overflow: hidden;
+  box-shadow: 0 10px 24px #25466620;
+}
+.banner canvas, .banner > svg { position: absolute; inset: 0; width: 100%; height: 100%; transition: opacity .35s ease }
+.loading {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(180deg, #0b1324 0%, #101b32 100%);
+  transition: opacity .22s ease, visibility .22s ease;
+}
+.loading[data-dark="false"] {
+  background: linear-gradient(180deg, #0f1b33 0%, #182b4d 100%);
+}
+.loaded {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.gantry {
+  display: flex;
+  align-items: center;
+  gap: .7rem;
+  padding: .75rem 1.05rem;
+  border-radius: .75rem;
+  background: #080d17;
+  border: 1px solid #26344d;
+  box-shadow: 0 12px 32px #00000080, inset 0 1px 0 #ffffff18;
+}
+.pod {
+  display: flex;
+  flex-direction: column;
+  gap: .42rem;
+  padding: .34rem .3rem;
+  border-radius: .42rem;
+  background: #141b28;
+  border: 1px solid #29364c;
+}
+.pod i {
+  display: block;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #2b1114;
+  box-shadow: inset 0 2px 4px #000000a0;
+  transition: background-color .06s ease, box-shadow .06s ease;
+}
+.pod i.lit {
+  background: radial-gradient(circle at 38% 35%, #ff8a8a 0%, #ff2626 48%, #b80000 100%);
+  box-shadow: 0 0 14px #ff2b2bcc, 0 0 28px #ff1a1a70, inset 0 1px 3px #ffbcbc99;
+}
+.banner button {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  color: white;
+  background: #193e6280;
+  border: 1px solid #ffffff85;
+  display: grid;
+  place-items: center;
+}
+.banner button:hover { background: #193e62 }
+.banner .rain { right: 50px }
+.banner .rain[aria-pressed="true"] { background: #125bb6; border-color: #c4e6ff }
+.lens { position:absolute; inset:0; pointer-events:none; overflow:hidden; opacity:0 }
+.lens i {
+  position:absolute;
+  border-radius: 70% 30% 40% 60%;
+  background: linear-gradient(transparent,#dbf2ff4a 58%,#ffffff9c);
+  backdrop-filter: blur(1.5px);
+  animation: drip linear infinite;
+}
+.lens i::after {
+  content:"";
+  position:absolute;
+  left:-.75px;
+  bottom:-1px;
+  width:calc(100% + 1.5px);
+  height:5px;
+  border-radius:55% 45% 65% 50%;
+  background:linear-gradient(115deg,#ffffffa8,#2545634a 58%,#e2f5ffb0);
+  box-shadow:0 1px 1px #02173266;
+}
+@keyframes drip {
+  0%, 36% { top:-5%; opacity:0 }
+  41% { top:4%; opacity:.9 }
+  52% { top:12%; transform:translateX(2px) rotate(-5deg) }
+  60% { top:13%; transform:translateX(1px) scaleY(.55) }
+  74% { top:42%; transform:translateX(-3px) rotate(4deg) scaleY(1.2) }
+  81% { top:45%; transform:translateX(-2px) scaleY(.65) }
+  100% { top:104%; opacity:.8; transform:translateX(4px) rotate(-6deg) scaleY(1.3) }
+}
+.banner button svg { width: 17px }
+.banner stop {
+  transition: stop-color var(--dusk, 0s);
+}
+/* One reversible clock keeps the sky and lamps in sync even on rapid toggles. */
+.twilight { opacity: min(1, calc(3 * var(--night)), calc(3 - 3 * var(--night))) }
+.sun { transform: translate(calc(-90px * var(--night)), calc(60px * var(--night))) }
+.moon {
+  transform: translateY(calc(180px - 180px * var(--night)));
+  opacity: calc(3 * var(--night) - 1.6);
+}
+.stars { opacity: calc(2.5 * var(--night) - 1.5) }
+.wheel { transform: rotate(12deg) }

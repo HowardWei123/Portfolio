@@ -1,4 +1,5 @@
 import './globals.css'
+import type { Metadata } from 'next'
 import localFont from 'next/font/local'
 import { Analytics } from "@vercel/analytics/next"
 
@@ -10,10 +11,8 @@ const atkinsonHyperlegible = localFont({
   fallback: ['Arial', 'sans-serif'],
 })
 
-export const metadata = {
-  title: 'Howard Wei | Software Engineer',
-  description: 'Howard Wei is an Associate Software Engineer at Cytokinetics working on multi-agent AI, clinical data workflows, and scientific visualization.',
-  keywords: ['Software Engineering', 'Machine Learning', 'Clinical Data', 'LangChain', 'AWS', 'Python', 'TypeScript'],
+export const metadata: Metadata = {
+  title: 'Howard Wei',
   authors: [{ name: 'Howard Wei' }],
   creator: 'Howard Wei',
 }
@@ -29,7 +28,7 @@ export default function RootLayout({
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <link rel="icon" href="/favicon.ico" />
       </head>
-      <body className={`${atkinsonHyperlegible.className} min-h-screen transition-colors duration-300`}>
+      <body className={atkinsonHyperlegible.className}>
         {children}
         <Analytics />
       </body>

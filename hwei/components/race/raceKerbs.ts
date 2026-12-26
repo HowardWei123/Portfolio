@@ -22,7 +22,13 @@ function buildWallProfile(side:number) {
       }
     }
     const edge = roadHalfAt(s)
-    raw[i] = edge + T.MathUtils.lerp(kerbMargin,bareMargin,T.MathUtils.smootherstep(gap,12,36))
+    // Match Baku Castle Section's signature pinch: hug the walls close to the
+    // white edge line and painted kerb through the final 4-lane corridor.
+    const castlePinch = T.MathUtils.smootherstep(s,6970,7060)
+      * (1 - T.MathUtils.smootherstep(s,7215,length))
+    const localBare = T.MathUtils.lerp(bareMargin,.42,castlePinch)
+    const localKerb = T.MathUtils.lerp(kerbMargin,1.06,castlePinch)
+    raw[i] = edge + T.MathUtils.lerp(localKerb,localBare,T.MathUtils.smootherstep(gap,12,36))
   }
   // Wide Gaussian filter removes every abrupt wall kink along straights and corners
   // while pre-expanding the kerb plateau guarantees full clearance over kerbs.

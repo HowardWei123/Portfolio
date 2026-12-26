@@ -1,4 +1,4 @@
-import RaceBanner from './RaceBanner'
+import RaceBanner from './race/RaceBanner'
 import { useEffect, useState } from 'react'
 
 export default function Hero() {

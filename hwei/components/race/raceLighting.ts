@@ -90,20 +90,19 @@ export function raceLighting(reflectors:T.Vector4[],tailLight:T.Vector4) {
         if (rs>4560.) seg=7.;
         if (rs>5260.) seg=8.;
         if (rs>6310.) seg=9.;
-        if (rs>7416.) seg=10.;
+        if (rs>6965.) seg=10.;
         float bDist = min(rs, ${length.toFixed(1)}-rs);
         bDist = min(bDist, min(abs(rs-680.), abs(rs-1040.)));
         bDist = min(bDist, min(abs(rs-1540.), abs(rs-1900.)));
         bDist = min(bDist, min(abs(rs-2640.), abs(rs-3460.)));
         bDist = min(bDist, min(abs(rs-4560.), abs(rs-5260.)));
-        bDist = min(bDist, min(abs(rs-6310.), abs(rs-7416.)));
+        bDist = min(bDist, min(abs(rs-6310.), abs(rs-6965.)));
         float inRoad = smoothstep(8.,15.,bDist);
-        // Reduce street markings through the final roundabout corner merging into
-        // the start/finish straight so adjacent track parts never visually overlap.
-        float inFinalRoundabout = smoothstep(7388.,7404.,rs)*(1.-smoothstep(7468.,7488.,rs));
+        // Keep uniform 1.80 m street markings through the Baku Castle section;
+        // only clear the starting grid and start/finish line merge.
         float inStartMerge = 1.-smoothstep(14.,30.,min(rs,${length.toFixed(1)}-rs));
         float inGrid = smoothstep(134.,140.,rs)*(1.-smoothstep(314.,320.,rs));
-        float clearOuter = max(max(inGrid, inFinalRoundabout), inStartMerge);
+        float clearOuter = max(inGrid, inStartMerge);
         inRoad *= (1.-clearOuter);
         for(int c=0;c<${maxCrossings};c++){
           if(crossRanges[c].y<=0.) continue;
@@ -138,8 +137,11 @@ export function raceLighting(reflectors:T.Vector4[],tailLight:T.Vector4) {
           yMask = 1.-smoothstep(.05-fwX,.05+fwX,abs(abs(rx-.90)-.12));
           float cleanOdd = oddLines*smoothstep(.24,.38,abs(rx-.90));
           wMask = max(cleanOdd*dash*insideLane, edgeSolid*.92);
+        } else if (seg>9.5) {
+          // Narrow 4-lane Baku Castle Section: symmetric uniform 1.80 m lanes.
+          wMask = max(evenLines*dash*insideLane, edgeSolid*.92);
         } else {
-          // Narrow 5-lane urban connector / final straight (5 or 7 lanes): uniform 1.80 m lanes.
+          // Narrow 5-lane urban connector: uniform 1.80 m lanes.
           wMask = max(oddLines*dash*insideLane, edgeSolid*.92);
         }
         float wear = (.76+.20*grit)*(.82+.18*smoothstep(.4,1.8,abs(lane)))*inRoad;

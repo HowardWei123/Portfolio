@@ -4,18 +4,19 @@ import * as T from 'three'
 // Tangent arcs keep the entire stretch between two corners exactly straight.
 const layout: [number,number,number,('esses'|'kink')?][] = [
   // Tight downtown switchback opening into a faster, flowing pair of bends.
-  [0,-215,13], [106,-124,24], [151,-323,76], [312,-280,90],
+  [0,-215,13], [106,-124,24], [151,-323,76], [312,-280,72],
   // Four alternating esses, opening progressively faster towards the waterfront.
-  [485,-455,102,'esses'], [378,-600,122,'esses'], [485,-755,140,'esses'], [418,-918,152,'esses'],
-  // Long waterfront sweep and a flat-out change of direction.
-  [570,-1135,149], [790,-1065,148], [854,-870,175], [803,-684,190],
+  [485,-455,84,'esses'], [378,-600,115,'esses'], [485,-755,135,'esses'], [418,-918,145,'esses'],
+  // Wide continuous Monza Parabolica-style waterfront sweep (one unbroken 160° right-hand arc).
+  [1156,-1972,205], [803,-684,185],
   // A second set of faster esses on the approach to the crossover.
-  [942,-452,80,'esses'], [845,-302,115,'esses'], [923,-165,135,'esses'], [891,0,150,'esses'],
-  // Suzuka-style figure-8 crossover shifted +360 m south so the start/finish
-  // straight spans ~616 m (safe Straight Mode & overtaking zone into T1).
-  [420,1120,34], [650,1300,56], [820,1170,48], [990,1350,52],
-  [1240,1220,65], [1120,960,62], [1310,790,44], [1140,630,58],
-  [-53,630,15], [75,522,46], [0,455,58],
+  [942,-452,80,'esses'], [845,-302,115,'esses'], [923,-165,130,'esses'], [891,0,115,'esses'],
+  // Suzuka-style figure-8 crossover into the Backstretch Hairpin, sweeping
+  // through an L-R-L east chicane into the fast, flat Pouhon double left (23 turns).
+  [420,1120,34], [740,1090,62], [850,920,62],
+  [1120,1060,72], [1460,810,135], [1160,630,155],
+  // Tight, zero-straight mirrored Baku Castle Section (T8-T11) turning RIGHT onto start/finish straight (24 turns).
+  [62,630,52], [42,584,70], [12,558,79], [0,516,142],
 ]
 const vertices = layout.map(([x,z]) => new T.Vector3(x,0,z))
 const up = new T.Vector3(0,1,0)
@@ -57,7 +58,7 @@ function sampleXZ(s:number) {
   return c.start.clone().sub(c.center).applyAxisAngle(up,angle).add(c.center)
 }
 // Locate the exact Suzuka-style figure-8 crossover between the two straight sections.
-const overSec = sections[16], underSec = sections[24]
+const overSec = sections[14], underSec = sections[20]
 const segDist = (a:T.Vector3,b:T.Vector3,c:T.Vector3,d:T.Vector3) => {
   const r = b.clone().sub(a), q = d.clone().sub(c)
   const den = r.x*q.z-r.z*q.x
@@ -95,9 +96,14 @@ export function elevation(s:number) {
   const coastMask = T.MathUtils.smoothstep(wrapCoast,0,220)
   const startMask = T.MathUtils.smoothstep(Math.min(u,length-u),120,380)
   const underMask = T.MathUtils.smoothstep(wrapDist(u,crossover.under),45,210)
+  // Keep Pouhon double-left (T19-T20, s ≈ 5460..5930) completely flat at y = 0.00 m
+  // leading seamlessly into the flat lower crossover straight.
+  const pouhonMask = (1 - T.MathUtils.smootherstep(u,5240,5430))
+    + T.MathUtils.smootherstep(u,5960,6130)
+  const flatPouhon = Math.min(1, pouhonMask)
   const hill = (4.0*(.5-.5*Math.cos(3*theta+.4))
     + 2.4*(.5+.5*Math.sin(4*theta-.8))
-    + 1.4*(.5-.5*Math.cos(5*theta+1.1)))*coastMask*startMask*underMask
+    + 1.4*(.5-.5*Math.cos(5*theta+1.1)))*coastMask*startMask*underMask*flatPouhon
   const dOver = wrapDist(u,crossover.over)
   // Single C²-smooth transition from surrounding elevation directly to the
   // bridge height so the car glides over with zero trough dip or bounce.
@@ -106,7 +112,7 @@ export function elevation(s:number) {
 }
 // Export exact hairpin arc geometry so roundabout islands and radiating
 // city streets align concentrically with the track to zero error.
-export const hairpins = [sections[0],sections[24]].map(sec => ({
+export const hairpins = [sections[0]].map(sec => ({
   cx: sec.center.x,
   cz: sec.center.z,
   radius: sec.radius,
@@ -158,10 +164,10 @@ const step = length/samples
 
 export const laneWidth = 1.8
 // City-street segment lane counts across the lap (every lane is identically 1.80 m
-// wide, slightly narrower than the 1.87 m F1 car; minimum 5 lanes = 9.0 m >= 3 cars).
+// wide, slightly narrower than the 1.87 m F1 car; minimum 4 lanes = 7.2 m >= 3 cars).
 const widthSegs:[number,number][] = [
   [0,8],[680,6],[1040,5],[1540,6],[1900,7],[2640,7],
-  [3460,8],[4560,6],[5260,5],[6310,7],[7440,7],
+  [3460,8],[4560,6],[5260,5],[6310,7],[6965,4],
 ]
 export function segLanesAt(s:number) {
   const u = (s%length+length)%length
@@ -233,36 +239,39 @@ function buildRacingLine(wet:boolean) {
   const limitR = new Float64Array(samples)
   const rawL = new Float64Array(samples).fill(0)
   const rawR = new Float64Array(samples).fill(0)
-  if (!wet) {
-    sections.forEach((c,j) => {
-      const next = sections[(j+1)%sections.length]
-      const apexArr = -c.sign > 0 ? rawR : rawL
-      const outArr = c.sign > 0 ? rawR : rawL
-      for (let i=0;i<samples;i++) {
-        const s = i*step
-        for (const u of [s-length,s,s+length]) {
+  const castleStart = sections[20].entry - 15
+  sections.forEach((c,j) => {
+    const next = sections[(j+1)%sections.length]
+    const apexArr = -c.sign > 0 ? rawR : rawL
+    const outArr = c.sign > 0 ? rawR : rawL
+    for (let i=0;i<samples;i++) {
+      const s = i*step
+      for (const u of [s-length,s,s+length]) {
+        if (!wet || j>=20) {
           if (u>=c.entry-10 && u<=c.exit+10) apexArr[i] = 1
-          if (next.straight>25 && u>=c.exit-6 && u<=c.exit+Math.min(50,next.straight*.7)) outArr[i] = 1
         }
-      }
-    })
-  }
-  const radK = Math.round(18/step)
-  for (let i=0;i<samples;i++) {
-    const half = roadHalfAt(i*step)
-    const bareLim = wet ? Math.max(2.6, half-2.15) : half - .68
-    const kerbLim = wet ? bareLim : half - .22
-    let sL = 0, sR = 0, wT = 0
-    if (!wet) {
-      for (let j=-radK;j<=radK;j++) {
-        const w = Math.exp(-.5*(j/(radK*.45))**2)
-        sL += w*rawL[(i+j+samples)%samples]
-        sR += w*rawR[(i+j+samples)%samples]
-        wT += w
+        if (!wet && next.straight>25 && u>=c.exit-6 && u<=c.exit+Math.min(50,next.straight*.7)) outArr[i] = 1
       }
     }
-    limitL[i] = wet ? bareLim : T.MathUtils.lerp(bareLim, kerbLim, T.MathUtils.smoothstep(sL/wT,.35,.9))
-    limitR[i] = wet ? bareLim : T.MathUtils.lerp(bareLim, kerbLim, T.MathUtils.smoothstep(sR/wT,.35,.9))
+  })
+  const radK = Math.round(18/step)
+  for (let i=0;i<samples;i++) {
+    const s = i*step
+    const half = roadHalfAt(s)
+    const inCastle = s >= castleStart
+    const bareLim = wet ? Math.max(2.6, half-2.15) : half - .68
+    // Dry rides right over the painted kerb (+0.78 m onto kerb); wet Castle apexes
+    // barely miss the painted kerb (~6 cm inside road edge).
+    const kerbLim = wet ? (inCastle ? half - 1.0 : bareLim) : (inCastle ? half - .16 : half - .22)
+    let sL = 0, sR = 0, wT = 0
+    for (let j=-radK;j<=radK;j++) {
+      const w = Math.exp(-.5*(j/(radK*.45))**2)
+      sL += w*rawL[(i+j+samples)%samples]
+      sR += w*rawR[(i+j+samples)%samples]
+      wT += w
+    }
+    limitL[i] = T.MathUtils.lerp(bareLim, kerbLim, T.MathUtils.smoothstep(sL/wT,.35,.9))
+    limitR[i] = T.MathUtils.lerp(bareLim, kerbLim, T.MathUtils.smoothstep(sR/wT,.35,.9))
   }
   const clampLine = (v:number, i:number) => T.MathUtils.clamp(v, -limitL[i], limitR[i])
   const x = new Float64Array(samples)
@@ -340,6 +349,9 @@ function buildRacingLine(wet:boolean) {
     const w = T.MathUtils.smoothstep(edgeDist,0,26)
     x[i] = T.MathUtils.lerp(x[i],target[i],.92*w)
   }
+  // Keep the Castle section strictly minimum-curvature so the driver shoots
+  // straight through the tight 4-lane pinch in one clean turning motion
+  // instead of darting left and right between apexes.
   sync()
   const points = Array.from({length:samples},(_,i)=>new T.Vector3(px[i],centers[i].y,pz[i]))
   const line = new T.CatmullRomCurve3(points,true,'catmullrom')
@@ -412,12 +424,12 @@ function buildProfile(
 
   // Estimate curvature along the tyre path, including turn-in before the road
   // itself bends. The same grip has to cover steering and longitudinal load.
-  const baseTopSpeed = T.MathUtils.lerp(325,290,moisture)/3.6
-  const straightTopSpeed = T.MathUtils.lerp(345,295,moisture)/3.6
+  const baseTopSpeed = T.MathUtils.lerp(338,322,moisture)/3.6
+  const straightTopSpeed = T.MathUtils.lerp(356,332,moisture)/3.6
   // Leave a small margin for changes in curvature between samples.
   const usableGrip = .97
-  const grip = T.MathUtils.lerp(18.8,12,moisture)*usableGrip
-  const downforce = T.MathUtils.lerp(.00355,.0029,moisture)*usableGrip
+  const grip = T.MathUtils.lerp(22.8,18.8,moisture)*usableGrip
+  const downforce = T.MathUtils.lerp(.00425,.00388,moisture)*usableGrip
   const pathCurvature = Array.from({length:speedSamples},(_,i) => {
     const s = i*speedStep
     return carHeading(advance(s,-2)).angleTo(carHeading(advance(s,2)))/4
@@ -459,9 +471,9 @@ function buildProfile(
   }
 
   // Balance power and drag at terminal speed so acceleration tails off smoothly.
-  const powerPerKg = T.MathUtils.lerp(920,725,moisture)
-  const braking = T.MathUtils.lerp(1,.775,moisture)
-  const driveCap = T.MathUtils.lerp(13,8.5,moisture)
+  const powerPerKg = T.MathUtils.lerp(1100,1000,moisture)
+  const braking = T.MathUtils.lerp(1.12,1.0,moisture)
+  const driveCap = T.MathUtils.lerp(15,12.8,moisture)
   const baseDrag = powerPerKg/baseTopSpeed**3
   const straightDrag = powerPerKg/straightTopSpeed**3
   // Work back from the grip limit to find the last viable braking point.
@@ -524,7 +536,7 @@ function buildProfile(
   // Pace every linked pair between its attainable steering-peak speeds.
   // Interpolating speed squared over driven distance gives steady acceleration.
   // Allow stronger initial pickup out of tight turns and gentler gains in esses.
-  const pickupScale = T.MathUtils.lerp(1,.5,moisture)
+  const pickupScale = T.MathUtils.lerp(1,.78,moisture)
   for (let j=1;j<sections.length;j++) {
     if (sections[j].straight>=approachLength) continue
     const first = steeringPeaks[j-1]
@@ -683,4 +695,40 @@ const flightPoints = racingLine.points.map((_,i) => {
   const height = 3.05 + .35*straightWeight(station) - .45*smoothBend(i,36,fastTurns)
   return at(station,.76*offset+2.1*sweep,height)
 })
+const cornerMeta:[string,string][] = [
+  ['Mirabeau Hairpin','Monaco'],
+  ['Fairmont Switchback','Monaco'],
+  ['Sainte Devote Sweep','Monaco'],
+  ['Maggotts Entry','Silverstone'],
+  ['Becketts Bend','Silverstone'],
+  ['Chapel Right','Silverstone'],
+  ['Waterfront Esses Left','Suzuka'],
+  ['Waterfront Esses Right','Suzuka'],
+  ['Bayfront Parabolica','Monza'],
+  ['Curva Exit','Monza'],
+  ['First Degner','Suzuka'],
+  ['Second Degner','Suzuka'],
+  ['Dunlop Rise','Suzuka'],
+  ['Overpass Kink','Suzuka 130R'],
+  ['Backstretch Hairpin','Suzuka Hairpin'],
+  ['East Chicane Left','Suzuka / Urban'],
+  ['East Chicane Right','Suzuka / Urban'],
+  ['Viaduct Approach','Suzuka'],
+  ['Pouhon Entry','Spa-Francorchamps'],
+  ['Pouhon Exit','Spa-Francorchamps'],
+  ['Castle Entry','Baku T8 (Mirrored)'],
+  ['Castle Pinch Left','Baku T9 (Mirrored)'],
+  ['Castle Pinch Right','Baku T10 (Mirrored)'],
+  ['Castle Exit','Baku T11 (Mirrored)'],
+]
+export const trackCorners = sections.map((sec,i) => ({
+  number: i+1,
+  name: cornerMeta[i]?.[0] ?? `Turn ${i+1}`,
+  inspiration: cornerMeta[i]?.[1] ?? 'Original',
+  direction: sec.sign<0 ? 'R' as const : 'L' as const,
+  radius: sec.radius,
+  entry: Math.round(sec.entry*10)/10,
+  exit: Math.round(sec.exit*10)/10,
+  apexSpeedKmh: Math.round(speedAt((sec.entry+sec.exit)/2,0)*3.6),
+}))
 export const cameraPath = new T.CatmullRomCurve3(flightPoints,true,'catmullrom')

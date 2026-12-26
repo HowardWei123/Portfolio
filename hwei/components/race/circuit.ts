@@ -30,8 +30,9 @@ export function createCircuit(canvas: HTMLCanvasElement) {
   const underpasses = [990,3280]
   const nearSpan = (s:number,center:number,pad:number) =>
     Math.min(Math.abs(s-center),length-Math.abs(s-center))<pad
+  const isViaduct = (s:number) => nearSpan(s,crossover.over,265) && point(s).y > 1.2
   const nearUnderpass = (s:number,pad=16) =>
-    underpasses.some(u=>nearSpan(s,u,pad)) || nearSpan(s,crossover.over,34) || nearSpan(s,crossover.under,65)
+    underpasses.some(u=>nearSpan(s,u,pad)) || isViaduct(s) || nearSpan(s,crossover.under,65)
   const grass = new T.MeshBasicMaterial({vertexColors:true})
   const {asphalt} = lighting
   const paint = new T.MeshBasicMaterial({color:0xe9f6ff})
@@ -433,7 +434,7 @@ export function createCircuit(canvas: HTMLCanvasElement) {
         crossS = (crossS + (px-pt.x)*fwd.x + (pz-pt.z)*fwd.z + length) % length
       }
       const c = point(crossS)
-      if (c.y>1.2 || nearUnderpass(crossS,24) || (crossS>=3460 && crossS<=4560) || (crossS>=134 && crossS<=324) || (crossS>=7388 && crossS<=7488) || crossS>=length-28 || crossS<=28) continue
+      if (c.y>1.2 || nearUnderpass(crossS,24) || (crossS>=3460 && crossS<=4560) || (crossS>=134 && crossS<=324) || crossS>=6955 || crossS<=28) continue
       crossings.push({px,pz,halfW:rd.halfW})
       const boxHalf = Math.min(rd.halfW+3.5,10)
       const cEdge = roadHalfAt(crossS)
@@ -648,6 +649,60 @@ export function createCircuit(canvas: HTMLCanvasElement) {
         scene.add(pier)
       }
     }
+    // Extended viaduct deck slabs, side girders, crossbeams, and support piers
+    // along BOTH elevated overpass ramps (replacing floating grass curtains),
+    // skipping any pier location that would land on the lower track or a city road.
+    const spanStep = 22
+    for (let ds=-242;ds<=242;ds+=spanStep) {
+      if (Math.abs(ds)<36) continue // central 68 m bridge deck already covers this span
+      const s = (crossover.over + ds + length) % length
+      const c = point(s), n = right(s)
+      if (c.y < 1.0) continue
+      const dp = pitchAt(s)
+      const wSeg = roadHalfAt(s)*2 + 3.8
+      const dMesh = new T.Mesh(new T.BoxGeometry(wSeg,.9,spanStep+1.2),concrete)
+      dMesh.position.set(c.x,c.y-.62,c.z)
+      dMesh.rotation.order = 'YXZ'
+      dMesh.rotation.y = heading(s)
+      dMesh.rotation.x = dp
+      scene.add(dMesh)
+      for (const sx of [-1,1]) {
+        const gx = sx*(wSeg*.5+.2)
+        const gMesh = new T.Mesh(new T.BoxGeometry(.42,1.25,spanStep+1.2),concrete)
+        gMesh.position.set(c.x+n.x*gx,c.y-.2,c.z+n.z*gx)
+        gMesh.rotation.order = 'YXZ'
+        gMesh.rotation.y = heading(s)
+        gMesh.rotation.x = dp
+        scene.add(gMesh)
+        const fMesh = new T.Mesh(new T.BoxGeometry(.14,.45,spanStep+1.2),archMats[0])
+        fMesh.position.set(c.x+n.x*(gx+sx*.24),c.y-.22,c.z+n.z*(gx+sx*.24))
+        fMesh.rotation.order = 'YXZ'
+        fMesh.rotation.y = heading(s)
+        fMesh.rotation.x = dp
+        scene.add(fMesh)
+      }
+      // Bent cap crossbeam + twin columns grounded cleanly beneath the viaduct.
+      if (c.y > 1.5 && Math.abs(ds)%44===0) {
+        const cap = new T.Mesh(new T.BoxGeometry(wSeg-1.0,.95,1.5),concrete)
+        cap.position.set(c.x,c.y-1.2,c.z)
+        cap.rotation.y = heading(s)
+        scene.add(cap)
+        for (const sx of [-1,1]) {
+          const pOff = sx*(wSeg*.5-2.0)
+          const px = c.x+n.x*pOff, pz = c.z+n.z*pOff
+          tmpPt.set(px,0,pz)
+          // Never drop a viaduct pier onto a neighboring city road or the lower track.
+          if (onCityRoad(tmpPt,2.6)) continue
+          const dUnder = Math.hypot(px-cUnder.x,pz-cUnder.z)
+          if (dUnder<20) continue
+          const pH = c.y - .4
+          const col = new T.Mesh(new T.BoxGeometry(1.45,pH,1.45),concrete)
+          col.position.set(px,pH*.5-.55,pz)
+          col.rotation.y = heading(s)
+          scene.add(col)
+        }
+      }
+    }
   }
 
   // Build hairpin ROUNDABOUT islands using the exact circular arc center and
@@ -717,9 +772,9 @@ export function createCircuit(canvas: HTMLCanvasElement) {
     }
   }
 
-  // Build 4 FORK-IN-THE-ROAD corners where the incoming straight continues past
+  // Build FORK-IN-THE-ROAD corners where the incoming straight continues past
   // the outer barrier wall as a normal city street with chevron gore markings.
-  const forks:[number,number][] = [[590,1],[2840,1],[7424,1]]
+  const forks:[number,number][] = [[590,1],[2840,1]]
   for (const [s,sideOut] of forks) {
     const c = point(s), n = right(s)
     const f = new T.Vector3(n.z,0,-n.x)
@@ -905,11 +960,12 @@ export function createCircuit(canvas: HTMLCanvasElement) {
     const gridSideOffset = poleHalfRoad * .56
     const poleLane = poleSign * gridSideOffset
     const oppLane = -poleLane
-    const gHalf = 1.22, gLen = 2.25, gLine = .08
+    const gHalf = 1.24, gLen = 2.6, gLine = .08
     for (let slot=0;slot<20;slot++) {
       const slotS = poleS - slot*8
       const slotX = slot%2===0 ? poleLane : oppLane
-      const gFront = slotS + 1.1
+      // Position front stop bar just ahead of the car's front tyres (z = -1.7 m).
+      const gFront = slotS + 1.85
       const gBack = gFront - gLen
       // Thin white front stop bar.
       addQuad(
@@ -957,7 +1013,7 @@ export function createCircuit(canvas: HTMLCanvasElement) {
     if (u>4560) idx=7
     if (u>5260) idx=8
     if (u>6310) idx=9
-    if (u>7440) idx=10
+    if (u>6965) idx=10
     return idx
   }
   const laneCentersAt = (s:number) => {
@@ -1412,7 +1468,8 @@ export function createCircuit(canvas: HTMLCanvasElement) {
         if (!towerSites.every(site=>site.p.distanceToSquared(pos)>(site.r+5.2)**2)) continue
         pendingSidewalkTrees.push({pos,kind:pickTreeKind(false)})
       }
-      // Much dimmer urban streetlights along the regular city roads.
+      // Much dimmer urban streetlights strictly beside real ground-level roads.
+      if (rd.isBridge) continue
       for (let d=22;d<rd.len-18;d+=58) {
         if (sideS>0 && d%116<58) continue // alternate sides
         const setback = rd.halfW + 1.2
@@ -1421,7 +1478,8 @@ export function createCircuit(canvas: HTMLCanvasElement) {
           0,
           rd.az+rd.dz*d+rd.nz*sideS*setback,
         )
-        if (!clearPos(pos,12.5) || !dry(pos,3)) continue
+        if (!clearPos(pos,12.5) || !dry(pos,3) || onCityRoad(pos,.2)) continue
+        if (!towerSites.every(site=>site.p.distanceToSquared(pos)>(site.r+1.5)**2)) continue
         const pole = new T.Object3D()
         pole.position.set(pos.x,3.6,pos.z)
         pole.scale.set(.14,7.2,.14)
@@ -1932,17 +1990,20 @@ export function createCircuit(canvas: HTMLCanvasElement) {
       // Midpoint speed keeps braking distances consistent across frame rates.
       speed = speedAt(advance(distance,targetSpeed*dt/2,carWet),carWet)
     }
-    distance = advance(distance,speed*dt,carWet)
+    if (dt>0) distance = advance(distance,speed*dt,carWet)
     const target = positionAt(distance,carWet)
     if (gridBlend>0) {
-      const moved = (distance-poleS+length)%length
+      const rawMoved = (distance-poleS+length)%length
+      const moved = rawMoved > length*.5 ? 0 : rawMoved
       gridBlend = moved>120 ? 0 : 1 - T.MathUtils.smootherstep(moved,0,120)
       const gridPos = at(distance,poleLaneOffset,0)
       target.lerp(gridPos,gridBlend)
     }
     const direction = carHeading(distance,carWet)
     car.position.copy(target)
-    car.rotation.y = Math.atan2(-direction.x,-direction.z)
+    const trackYaw = heading(distance)
+    const lineYaw = Math.atan2(-direction.x,-direction.z)
+    car.rotation.y = gridBlend>0 ? T.MathUtils.lerp(lineYaw,trackYaw,gridBlend) : lineYaw
     car.rotation.x = pitchAt(distance)
     const impact = updateSuspension(distance,speed*dt,dt,carWet)
 

@@ -1,19 +1,40 @@
 import RaceBanner from './race/RaceBanner'
-import { useEffect, useState } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
+
+function subscribeTheme(callback: () => void) {
+  window.addEventListener('storage', callback)
+  window.addEventListener('theme-change', callback)
+  return () => {
+    window.removeEventListener('storage', callback)
+    window.removeEventListener('theme-change', callback)
+  }
+}
+
+function getThemeSnapshot() {
+  return (localStorage.getItem('theme') ?? 'light') === 'dark'
+}
+
+function getServerThemeSnapshot() {
+  return false
+}
 
 export default function Hero() {
-  const [dark, setDark] = useState(false)
+  const dark = useSyncExternalStore(
+    subscribeTheme,
+    getThemeSnapshot,
+    getServerThemeSnapshot,
+  )
+
   useEffect(() => {
-    const theme = localStorage.getItem('theme') ?? 'light'
-    document.documentElement.dataset.theme = theme
-    setDark(theme === 'dark')
-  }, [])
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+  }, [dark])
 
   function toggleTheme() {
     document.documentElement.dataset.animateTheme = 'true'
-    document.documentElement.dataset.theme = dark ? 'light' : 'dark'
-    localStorage.setItem('theme', document.documentElement.dataset.theme)
-    setDark(!dark)
+    const next = dark ? 'light' : 'dark'
+    document.documentElement.dataset.theme = next
+    localStorage.setItem('theme', next)
+    window.dispatchEvent(new Event('theme-change'))
   }
 
   return (

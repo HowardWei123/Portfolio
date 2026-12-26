@@ -1,7 +1,8 @@
 .banner {
   position: relative;
+  flex-shrink: 0;
   width: 100%;
-  height: clamp(min(43cqw, 8.5rem), 26dvh, min(42cqw, 24rem));
+  height: clamp(min(43cqw, 5.25rem), 26dvh, min(42cqw, 24rem));
   margin-top: clamp(.375rem, 1.8dvh, 1.5rem);
   border-radius: clamp(.8rem, 3cqw, 1.5rem);
   overflow: hidden;

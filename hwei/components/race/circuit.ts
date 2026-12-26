@@ -11,7 +11,19 @@ import { createDrone } from './raceDrone'
 import { raceLighting } from './raceLighting'
 import { createWeather } from './raceWeather'
 
-export function createCircuit(canvas: HTMLCanvasElement) {
+export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () => boolean = () => false) {
+  const sliceBudgetMs = 8
+  let sliceStart = performance.now()
+  const yieldSlice = () => new Promise<void>(resolve => window.setTimeout(resolve, 0))
+  const maybeYield = async () => {
+    if (isDisposed()) return true
+    if (performance.now() - sliceStart >= sliceBudgetMs) {
+      await yieldSlice()
+      sliceStart = performance.now()
+      return isDisposed()
+    }
+    return false
+  }
   const renderer = new T.WebGLRenderer({canvas,alpha:true,antialias:true})
   const scene = new T.Scene()
   const camera = new T.PerspectiveCamera(40,1,.1,400)
@@ -841,6 +853,7 @@ export function createCircuit(canvas: HTMLCanvasElement) {
   const tPos = terrainGeo.attributes.position as T.BufferAttribute
   const tCol = new Float32Array(tPos.count*3)
   for (let i=0;i<tPos.count;i++) {
+    if ((i & 127) === 0 && await maybeYield()) { dispose(); return null }
     const x = tPos.getX(i), z = tPos.getZ(i)
     const y = terrainY(x,z)
     tPos.setY(i,y-.045)
@@ -991,9 +1004,9 @@ export function createCircuit(canvas: HTMLCanvasElement) {
   })()
   // Place crosswalks strictly at real intersections — cityRoad crossings already
   // have paired crosswalks above, so here we frame the urban marker-free street
-  // segment transitions (skipping the freeway straight, starting grid, final
-  // roundabout, underpasses, and any break already covered by a crossingRange).
-  for (const sBreak of [680,1040,1540,1900,2640,5260,6310]) {
+  // segment transitions (including s=0 between the Castle exit and start/finish
+  // straight, skipping the freeway straight, starting grid, and underpasses).
+  for (const sBreak of [0,680,1040,1540,1900,2640,5260,6310]) {
     if (nearUnderpass(sBreak,22)) continue
     if (crossingRanges.some(cr=>nearSpan(sBreak,cr.s,cr.halfLen+18))) continue
     addCrosswalk(sBreak-9.5,1)
@@ -1273,6 +1286,7 @@ export function createCircuit(canvas: HTMLCanvasElement) {
     // Join neighbouring wall sections smoothly with exact pitch along hills
     // so barriers and catch fences never stair-step or kink jaggedly.
     for(let i=0;i<segments;i+=2) {
+      if ((i & 63) === 0 && await maybeYield()) { dispose(); return null }
       const s=i*length/segments
       const a=barrier(s)
       const b=barrier(Math.min(i+2,segments)*length/segments)
@@ -1339,6 +1353,7 @@ export function createCircuit(canvas: HTMLCanvasElement) {
 
     // Trackside buildings with jittered spacing, setback, scale, and angle.
     for (let s = rand()*22; s < length; s += 26 + rand()*34) {
+      if (await maybeYield()) { dispose(); return null }
       if (isCoast(s) && side===-1) continue
       if (rand() < .1) continue
       const offset = 33 + rand()*21
@@ -1359,6 +1374,7 @@ export function createCircuit(canvas: HTMLCanvasElement) {
 
     // Deeper skyline layer scattered organically behind the front row.
     for (let s = rand()*30; s < length; s += 22 + rand()*34) {
+      if (await maybeYield()) { dispose(); return null }
       if (isCoast(s) && side===-1) continue
       const count = 1 + (rand() < .55 ? 1 : 0)
       for (let k=0; k<count; k++) {
@@ -1384,6 +1400,7 @@ export function createCircuit(canvas: HTMLCanvasElement) {
     // Lightly scattered trees near the track so vegetation frames the circuit
     // without crowding into a dense wall beside the barriers.
     for (let s = rand()*28; s < length; s += 38 + rand()*48) {
+      if (await maybeYield()) { dispose(); return null }
       if (rand() < .35) continue
       const c = point(s)
       const strip = c.z>195 && c.x>80
@@ -1402,6 +1419,7 @@ export function createCircuit(canvas: HTMLCanvasElement) {
   const pendingRoadBushes:{pos:T.Vector3,count:number}[] = []
   const pendingSidewalkTrees:{pos:T.Vector3,kind:number}[] = []
   for (const rd of cityRoads) {
+    if (await maybeYield()) { dispose(); return null }
     const roadYaw = Math.atan2(rd.dx,rd.dz)
     for (const sideS of [-1,1]) {
       // Street-facing urban blocks along each side of the road.
@@ -1679,6 +1697,7 @@ export function createCircuit(canvas: HTMLCanvasElement) {
     return {bp,cosY,sinY,inHW,inHD,outHW,outHD,ringW}
   })
   for (let bIdx=0;bIdx<ringData.length;bIdx++) {
+    if (await maybeYield()) { dispose(); return null }
     const {bp,cosY,sinY,inHW,inHD,outHW,ringW} = ringData[bIdx]
     const barDefs = [
       {lx:0, lz:inHD+ringW*.5, w:outHW*2, d:ringW},
@@ -1830,12 +1849,14 @@ export function createCircuit(canvas: HTMLCanvasElement) {
   // Place sidewalk trees & spread mixed groves evenly across the entire city map,
   // avoiding all roads, track, water, concrete rings, and walkways.
   for (const {pos,kind} of pendingSidewalkTrees) {
+    if (await maybeYield()) { dispose(); return null }
     if (onBuildingRing(pos,2.2) || onWalkway(pos,2.6)) continue
     pos.y = groundHeight(pos.x,pos.z)
     addTree(pos,kind)
   }
   for (let gx=-1180;gx<=1420;gx+=68) {
     for (let gz=-1360;gz<=1400;gz+=68) {
+      if (await maybeYield()) { dispose(); return null }
       const x = gx + (rand()-.5)*56
       const z = gz + (rand()-.5)*56
       const pos = new T.Vector3(x,0,z)
@@ -1866,6 +1887,7 @@ export function createCircuit(canvas: HTMLCanvasElement) {
   // Scatter additional bush clusters around trees in low-building parkland areas,
   // and tint the terrain mesh green where trees gather and buildings are sparse.
   for (const tp of treeSites) {
+    if (await maybeYield()) { dispose(); return null }
     if (rand()>.28) continue
     let nearTowers = 0
     for (const site of towerSites) {
@@ -1879,6 +1901,7 @@ export function createCircuit(canvas: HTMLCanvasElement) {
   }
   const tColAttr = terrainGeo.attributes.color as T.BufferAttribute
   for (let i=0;i<tPos.count;i++) {
+    if ((i & 63) === 0 && await maybeYield()) { dispose(); return null }
     const x = tPos.getX(i), z = tPos.getZ(i)
     const y = tPos.getY(i)+.045
     let buildingLoad = 0
@@ -1936,6 +1959,7 @@ export function createCircuit(canvas: HTMLCanvasElement) {
   }
   const cube = new T.BoxGeometry()
   for (const [material,{matrices,colors}] of batches) {
+    if (await maybeYield()) { dispose(); return null }
     const shape = material === roundGlass ? new T.CylinderGeometry(.5,.5,1,24)
       : material === pine ? new T.ConeGeometry(.55,1,8)
       : material === cityGlow ? new T.CircleGeometry(.5,16)
@@ -2077,10 +2101,13 @@ export function createCircuit(canvas: HTMLCanvasElement) {
   function compile() {
     renderer.compile(scene,camera)
   }
+  async function compileAsync() {
+    await renderer.compileAsync(scene,camera)
+  }
   function warmup(phase:number) {
     renderer.compile(scene,camera)
     draw(0,phase,0,0,0)
     draw(0,phase,0,0,0)
   }
-  return {draw,compile,warmup,dispose}
+  return {draw,compile,compileAsync,warmup,dispose}
 }

@@ -61,9 +61,77 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
 
     const boot = async () => {
       try {
+        // Build the track in ~8ms async slices, compile shaders asynchronously,
+        // and yield between warmup frames so the entire page stays responsive
+        // throughout the 5-light hold.
+        const prepare = async () => {
+          const {createCircuit} = await modulePromise
+          if (disposed) return false
+          await yieldPaint()
+          if (disposed) return false
+          const race = await createCircuit(element, () => disposed)
+          if (!race) return false
+          if (disposed) { race.dispose(); return false }
+          let last = 0, frame = 0, weather = 0, residue = 0
+          let lineWater = 0, standingWater = 0
+          const draw = (time:number) => {
+            const elapsed = last ? (time-last)/1000 : 0
+            const dt = Math.min(elapsed,.033)
+            last=time
+            const phase = Number(style.getPropertyValue('--night')) || 0
+            const moving = launched && element.dataset.playing === 'true'
+            // Rain clears before the surface. Tyres clear the racing line
+            // while water remains on the less travelled parts of the road.
+            const raining = element.dataset.rain==='true'
+            weather = Math.max(0,Math.min(1,weather+(raining?1:-1)*elapsed/9))
+            lineWater = raining ? Math.min(1,lineWater+elapsed/9) : Math.max(0,lineWater-elapsed/17)
+            standingWater = raining ? Math.min(1,standingWater+elapsed/9) : Math.max(0,standingWater-elapsed/32)
+            const rain = ease(weather)
+            residue = Math.max(rain,residue-elapsed/15)
+            if(lens.current) lens.current.style.opacity=String(residue)
+            race.draw(moving ? dt : 0,phase,rain,ease(lineWater),ease(standingWater))
+            const changing = raining ? weather<1 : standingWater>0 || residue>0
+            frame = moving || changing || (phase>0 && phase<1) ? requestAnimationFrame(draw) : 0
+          }
+          const wake = () => {
+            if (!frame) {
+              last=0
+              frame=requestAnimationFrame(draw)
+            }
+          }
+          const observer = new MutationObserver(wake)
+          observer.observe(element,{attributes:true,attributeFilter:['data-playing','data-dark','data-rain']})
+          // Coalesce resize events with the next frame, including when paused.
+          const resize = new ResizeObserver(wake)
+          resize.observe(element)
+          document.documentElement.addEventListener('transitionstart',wake)
+          document.documentElement.addEventListener('transitionend',wake)
+          cleanup=()=>{
+            cancelAnimationFrame(frame)
+            observer.disconnect()
+            resize.disconnect()
+            document.documentElement.removeEventListener('transitionstart',wake)
+            document.documentElement.removeEventListener('transitionend',wake)
+            race.dispose()
+          }
+          const initPhase = Number(style.getPropertyValue('--night')) || 0
+          await race.compileAsync()
+          if (disposed) return false
+          await yieldPaint()
+          if (disposed) return false
+          race.draw(0, initPhase, 0, 0, 0)
+          await yieldPaint()
+          if (disposed) return false
+          race.draw(0, initPhase, 0, 0, 0)
+          startWake = () => {
+            last = performance.now()
+            wake()
+          }
+          return true
+        }
+
         if (!reduced) {
-          // Strict metronomic 0 -> 1 -> 2 -> 3 -> 4 -> 5 sequence with ZERO
-          // heavy main-thread work running between lights.
+          // Preserve a steady ~820ms interval between every light (no drift catch-up).
           for (let n=1;n<=5;n++) {
             await waitMs(lightStepMs)
             if (disposed) return
@@ -71,73 +139,20 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
             await yieldPaint()
             if (disposed) return
           }
-        }
 
-        // Now all 5 red lights are solidly illuminated: run the track build,
-        // shader compilation, and warmup renders invisibly behind the 5-light hold.
-        const holdStart = performance.now()
-        const {createCircuit} = await modulePromise
-        if (disposed) return
-        const race = createCircuit(element)
-        if (disposed) { race.dispose(); return }
-        let last = 0, frame = 0, weather = 0, residue = 0
-        let lineWater = 0, standingWater = 0
-        const draw = (time:number) => {
-          const elapsed = last ? (time-last)/1000 : 0
-          const dt = Math.min(elapsed,.033)
-          last=time
-          const phase = Number(style.getPropertyValue('--night')) || 0
-          const moving = launched && element.dataset.playing === 'true'
-          // Rain clears before the surface. Tyres clear the racing line
-          // while water remains on the less travelled parts of the road.
-          const raining = element.dataset.rain==='true'
-          weather = Math.max(0,Math.min(1,weather+(raining?1:-1)*elapsed/9))
-          lineWater = raining ? Math.min(1,lineWater+elapsed/9) : Math.max(0,lineWater-elapsed/17)
-          standingWater = raining ? Math.min(1,standingWater+elapsed/9) : Math.max(0,standingWater-elapsed/32)
-          const rain = ease(weather)
-          residue = Math.max(rain,residue-elapsed/15)
-          if(lens.current) lens.current.style.opacity=String(residue)
-          race.draw(moving ? dt : 0,phase,rain,ease(lineWater),ease(standingWater))
-          const changing = raining ? weather<1 : standingWater>0 || residue>0
-          frame = moving || changing || (phase>0 && phase<1) ? requestAnimationFrame(draw) : 0
-        }
-        const wake = () => {
-          if (!frame) {
-            last=0
-            frame=requestAnimationFrame(draw)
-          }
-        }
-        const observer = new MutationObserver(wake)
-        observer.observe(element,{attributes:true,attributeFilter:['data-playing','data-dark','data-rain']})
-        // Coalesce resize events with the next frame, including when paused.
-        const resize = new ResizeObserver(wake)
-        resize.observe(element)
-        document.documentElement.addEventListener('transitionstart',wake)
-        document.documentElement.addEventListener('transitionend',wake)
-        cleanup=()=>{
-          cancelAnimationFrame(frame)
-          observer.disconnect()
-          resize.disconnect()
-          document.documentElement.removeEventListener('transitionstart',wake)
-          document.documentElement.removeEventListener('transitionend',wake)
-          race.dispose()
-        }
-        const initPhase = Number(style.getPropertyValue('--night')) || 0
-        race.compile()
-        race.draw(0, initPhase, 0, 0, 0)
-        race.draw(0, initPhase, 0, 0, 0)
-        startWake = () => {
-          last = performance.now()
-          wake()
-        }
-
-        // Wait any remaining minimum hold time if the machine loaded very fast.
-        if (!reduced) {
+          // Hold on all 5 red lights while the track builds, shaders compile
+          // asynchronously, and warmup frames run with yields between steps.
+          const holdStart = performance.now()
+          const ready = await prepare()
+          if (!ready || disposed) return
           const remaining = minHoldMs - (performance.now() - holdStart)
           if (remaining > 0) {
             await waitMs(remaining)
             if (disposed) return
           }
+        } else {
+          const ready = await prepare()
+          if (!ready || disposed) return
         }
 
         // LIGHTS OUT AND AWAY WE GO!
@@ -145,7 +160,7 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
         setLights(0)
         setLightsOut(true)
         setAvailable(true)
-        startWake()
+        startWake?.()
       } catch {
         if (!disposed) setFallback(true)
       }

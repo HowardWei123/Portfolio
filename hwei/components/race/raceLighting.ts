@@ -138,8 +138,10 @@ export function raceLighting(reflectors:T.Vector4[],tailLight:T.Vector4) {
           float cleanOdd = oddLines*smoothstep(.24,.38,abs(rx-.90));
           wMask = max(cleanOdd*dash*insideLane, edgeSolid*.92);
         } else if (seg>9.5) {
-          // Narrow 4-lane Baku Castle Section: symmetric uniform 1.80 m lanes.
-          wMask = max(evenLines*dash*insideLane, edgeSolid*.92);
+          // Narrow Baku Castle Section: two-way street with one lane per side
+          // divided by a double solid yellow center line.
+          yMask = 1.-smoothstep(.055-fwX,.055+fwX,abs(ax-.14));
+          wMask = edgeSolid*.92;
         } else {
           // Narrow 5-lane urban connector: uniform 1.80 m lanes.
           wMask = max(oddLines*dash*insideLane, edgeSolid*.92);

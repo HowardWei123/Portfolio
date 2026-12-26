@@ -14,14 +14,53 @@
   --accent: #67afff;
 }
 * { box-sizing: border-box }
+html, body {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
 body { margin: 0; background: var(--paper); color: var(--ink) }
 main {
   container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
   width: min(92%, 31rem + 17vw + 5dvh, 68rem);
-  margin: auto;
-  font-size: clamp(.9375rem, .7rem + .3vw + .14dvh, 1.25rem);
+  margin: 0 auto;
+  font-size: clamp(.875rem, .68rem + .3vw + .14dvh, 1.25rem);
   --row-gap: clamp(.35rem, 3.4dvh - .95rem, 1.5rem);
-  padding: clamp(.4rem, 2.1dvh, 2rem) 0 3dvh;
+  padding: max(clamp(.4rem, 2.1dvh, 2rem), env(safe-area-inset-top)) 0 max(clamp(.5rem, 2dvh, 1.75rem), env(safe-area-inset-bottom));
+}
+header, .hero, nav { flex-shrink: 0 }
+section {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding-right: 4px;
+  padding-bottom: clamp(.5rem, 2dvh, 1.5rem);
+}
+section :focus-visible { outline-offset: -2px }
+section::-webkit-scrollbar { width: 10px }
+section::-webkit-scrollbar-track { background: transparent }
+section::-webkit-scrollbar-thumb {
+  background: var(--rule);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+section::-webkit-scrollbar-thumb:hover {
+  background: var(--muted);
+  background-clip: content-box;
+}
+@supports not selector(::-webkit-scrollbar) {
+  section {
+    scrollbar-width: auto;
+    scrollbar-color: var(--rule) transparent;
+  }
 }
 a, button { color: inherit; text-decoration: none }
 button { font: inherit; cursor: pointer; background: none; padding: 0; border: 0 }
@@ -69,6 +108,20 @@ article p { margin-top: 4px }
   .plus { grid-area: 1/2/3/3 }
   small { grid-column: 1 }
   nav button { font-size: 1em }
+}
+@media (max-height: 560px) {
+  main {
+    font-size: clamp(.78rem, .62rem + .25vw + .1dvh, 1rem);
+    --row-gap: clamp(.25rem, 1.8dvh, .75rem);
+    padding-top: max(.35rem, env(safe-area-inset-top));
+    padding-bottom: max(.35rem, env(safe-area-inset-bottom));
+  }
+  header button { width: 30px; height: 32px }
+  .hero { margin: clamp(.35rem, 1.4dvh, .9rem) 0 clamp(.2rem, 1dvh, .6rem) }
+  h1 { margin-bottom: 4px; font-size: clamp(1.35rem, .8rem + 2.4cqw, 2.25rem) }
+  .hero p { font-size: .95em; line-height: 1.35 }
+  nav { margin-bottom: 2px }
+  nav button { font-size: .95em; padding: clamp(.25rem, 1.2dvh, .55rem) 0 }
 }
 
 @property --night {

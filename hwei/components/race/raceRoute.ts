@@ -177,19 +177,38 @@ export function segLanesAt(s:number) {
   }
   return lanes
 }
+function erf(x:number) {
+  const s = x<0 ? -1 : 1
+  const a = Math.abs(x)
+  const t = 1/(1+.3275911*a)
+  const y = 1-(((((1.061405429*t-1.453152027)*t)+1.421413741)*t-.284496736)*t+.254829592)*t*Math.exp(-a*a)
+  return s*y
+}
+const widthInvRoot2Sigma = 1/(55*.55*Math.SQRT2)
 export function roadHalfAt(s:number) {
   const u = (s%length+length)%length
-  const trans = 55
-  let sum = 0, wSum = 0
-  // Smooth closed-loop Gaussian average of segment half-widths so track walls
-  // always flare gradually between street lane counts.
-  const rad = Math.ceil(trans*2)
-  for (let d=-rad;d<=rad;d+=5) {
-    const wt = Math.exp(-.5*(d/(trans*.55))**2)
-    sum += wt*(segLanesAt(u+d)*laneWidth*.5)
-    wSum += wt
+  const halfLap = length*.5
+  // Analytical Gaussian smoothing across closed-loop lane segments eliminates
+  // stair-step ripples in road edges, kerbs, and side marker lines.
+  let total = 0
+  for (let i=0;i<widthSegs.length;i++) {
+    const start = widthSegs[i][0]
+    const end = i+1<widthSegs.length ? widthSegs[i+1][0] : length
+    const val = widthSegs[i][1]*laneWidth*.5
+    let d0 = start-u, d1 = end-u
+    if (d0>halfLap) { d0-=length; d1-=length }
+    if (d1<-halfLap) { d0+=length; d1+=length }
+    if (d0<-halfLap) {
+      total += val*.5*(erf(d1*widthInvRoot2Sigma)-erf(-halfLap*widthInvRoot2Sigma))
+      total += val*.5*(erf(halfLap*widthInvRoot2Sigma)-erf((d0+length)*widthInvRoot2Sigma))
+    } else if (d1>halfLap) {
+      total += val*.5*(erf(halfLap*widthInvRoot2Sigma)-erf(d0*widthInvRoot2Sigma))
+      total += val*.5*(erf((d1-length)*widthInvRoot2Sigma)-erf(-halfLap*widthInvRoot2Sigma))
+    } else {
+      total += val*.5*(erf(d1*widthInvRoot2Sigma)-erf(d0*widthInvRoot2Sigma))
+    }
   }
-  return sum/wSum
+  return total
 }
 export const roadEdge = 6.5
 export const kerbOffset = .5
@@ -471,11 +490,17 @@ function buildProfile(
   }
 
   // Balance power and drag at terminal speed so acceleration tails off smoothly.
-  const powerPerKg = T.MathUtils.lerp(1100,1000,moisture)
-  const braking = T.MathUtils.lerp(1.12,1.0,moisture)
-  const driveCap = T.MathUtils.lerp(15,12.8,moisture)
-  const baseDrag = powerPerKg/baseTopSpeed**3
-  const straightDrag = powerPerKg/straightTopSpeed**3
+  // Calibrated dry straight-line acceleration:
+  //   0–100 km/h ≈ 2.89 s | 0–200 km/h ≈ 5.10 s | 0–300 km/h ≈ 9.32 s
+  const powerPerKg = T.MathUtils.lerp(790,720,moisture)
+  // Calibrated so straight-line max-downforce braking from 350 to 80 km/h takes ~170 m.
+  const braking = T.MathUtils.lerp(.66,.59,moisture)
+  const tractionBase = T.MathUtils.lerp(9.4,9.4*.72,moisture)
+  const tractionAero = T.MathUtils.lerp(.004,.004*.72,moisture)
+  const tractionMax = T.MathUtils.lerp(15.0,15.0*.72,moisture)
+  const rolling = .55
+  const baseDrag = (powerPerKg/baseTopSpeed-rolling)/baseTopSpeed**2
+  const straightDrag = (powerPerKg/straightTopSpeed-rolling)/straightTopSpeed**2
   // Work back from the grip limit to find the last viable braking point.
   // Keep a single braking zone for linked turns, then accelerate as soon as
   // steering frees up grip.
@@ -501,7 +526,8 @@ function buildProfile(
       const v = speeds[prev]
       // Specific power (W/kg) divided by speed gives acceleration before drag.
       const drag = T.MathUtils.lerp(baseDrag,straightDrag,aeroOpen[prev])
-      const drive = Math.min(driveCap,powerPerKg/v) - drag*v**2
+      const launchCap = Math.min(tractionMax,tractionBase+tractionAero*v*v)
+      const drive = Math.min(launchCap,powerPerKg/Math.max(v,10)) - (rolling+drag*v*v)
       // Include steering release over this interval so throttle can start
       // immediately even when all grip was lateral at the preceding sample.
       const available = (remainingGrip(prev,v)+remainingGrip(i,v))/2
@@ -619,25 +645,25 @@ export function sweeperLoad(s:number,speed:number,moisture:number) {
   return T.MathUtils.smoothstep(speed,55,77)*T.MathUtils.smoothstep(k*speed*speed,12,36)
 }
 
-// 2026 active straight-line aero (X-Mode): opens only on the two long straights
-// when not braking for the upcoming turn and closed in heavy rain.
-export function straightAero(s:number,rain=0) {
-  if (rain>=.75) return 0
+// Use one zone through the kink so braking there cannot reopen the wings.
+export function straightZone(s:number) {
   const u = (s%length+length)%length
-  let long = 0
-  if (kinkIndex>=0 && u>=runStart && u<=runEnd) {
-    long = T.MathUtils.smoothstep(u-runStart,40,120)*T.MathUtils.smoothstep(runEnd-u,205,275)
-  } else {
-    const {section,offset} = sample(u)
-    if (offset<0 && section.straight>=400) {
-      long = T.MathUtils.smoothstep(section.straight+offset,40,120)*T.MathUtils.smoothstep(-offset,205,275)
-    }
+  if (kinkIndex>=0 && u>=runStart && u<=runEnd) return runEnd
+  const {section,offset} = sample(u)
+  return offset<0 && section.straight>=400 ? section.entry : null
+}
+
+export class ActiveAero {
+  private zone:number|null = null
+  open = false
+
+  update(station:number,braking:boolean,forward:boolean) {
+    const next = straightZone(station)
+    if (next!==null && next!==this.zone && forward) this.open = true
+    if (braking) this.open = false
+    this.zone = next
+    return this.open
   }
-  if (!long) return 0
-  // Immediately close into high-downforce mode as braking approaches (no flutter).
-  const vNow = speedAt(u,rain)
-  if (speedAt(u+10,rain) < vNow - .05 || speedAt(u+35,rain) < vNow - .25) return 0
-  return long*(1-T.MathUtils.smoothstep(rain,.25,.75))
 }
 
 // Kerbs always frame every corner apex (starting slightly before turn-in so
@@ -657,14 +683,19 @@ export const kerbZones = sections.flatMap((c,j) => {
   if(next.straight>25) {
     zones.push({side:c.sign,start:c.exit-6,end:c.exit+Math.min(52,next.straight*.7)})
   }
+  // Align outside braking kerbs directly with the braking-zone meter boards (150 m → turn-in).
   const brake = Math.ceil((c.entry-c.straight)/speedStep)
-  if(c.straight>=approachLength) {
+  if(c.straight>=approachLength && j!==kinkIndex) {
+    let brakeStart = c.entry
     for(let i=brake;i<steeringPeaks[j];i++){
       if(speeds[i+1]>=speeds[i]) continue
-      const s = i*speedStep
-      zones.push({side:c.sign,start:s-10,end:s+38})
+      brakeStart = i*speedStep
       break
     }
+    const boardLead = Math.min(150,c.straight-20)
+    const kerbStart = Math.max(c.entry-c.straight+18,Math.min(brakeStart-10,c.entry-boardLead))
+    const kerbEnd = c.entry+4
+    if(kerbEnd>kerbStart+8) zones.push({side:c.sign,start:kerbStart,end:kerbEnd})
   }
   return zones
 })
@@ -731,4 +762,25 @@ export const trackCorners = sections.map((sec,i) => ({
   exit: Math.round(sec.exit*10)/10,
   apexSpeedKmh: Math.round(speedAt((sec.entry+sec.exit)/2,0)*3.6),
 }))
+// Hard braking zones for roadside meter boards (200 / 150 / 100 / 50 m before turn-in).
+export const brakingBoards = sections.flatMap((sec,j) => {
+  if (j===kinkIndex || sec.straight<110) return []
+  const startIdx = Math.max(0,Math.floor((sec.entry-sec.straight)/speedStep))
+  const peakIdx = Math.min(speedSamples-1,steeringPeaks[j])
+  let maxSpeed = 0, minSpeed = Infinity
+  for (let i=startIdx;i<=peakIdx;i++) {
+    maxSpeed = Math.max(maxSpeed,speeds[i])
+    minSpeed = Math.min(minSpeed,speeds[i])
+  }
+  const dropKmh = (maxSpeed-minSpeed)*3.6
+  if (dropKmh<80) return []
+  const marks = dropKmh>=160 && sec.straight>=260 ? [200,150,100,50] : [150,100,50]
+  return marks
+    .filter(m=>m<=sec.straight-20)
+    .map(metres=>({
+      station: (sec.entry-metres+length)%length,
+      metres,
+      side: sec.sign,
+    }))
+})
 export const cameraPath = new T.CatmullRomCurve3(flightPoints,true,'catmullrom')

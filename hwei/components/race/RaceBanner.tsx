@@ -1,22 +1,184 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import Racer from './Racer'
+import DrivingPanel from './DrivingPanel'
+import RaceInstruments, { clock, type Instruments } from './RaceInstruments'
+import { DriveControls } from './driveControls'
+import type { DamageItem } from './raceDamage'
 import styles from './RaceBanner.module.css'
 
+const lightStepMs = 800
 const ease = (t:number) => t*t*(3-2*t)
 
+function startLights(first:number, show:(count:number)=>void, finish:()=>void) {
+  let count = first
+  let timer:number
+  function next() {
+    if (count===5) {
+      timer = window.setTimeout(finish,500+Math.random()*1300)
+    } else {
+      timer = window.setTimeout(()=>{
+        show(++count)
+        next()
+      },lightStepMs)
+    }
+  }
+  next()
+  return ()=>window.clearTimeout(timer)
+}
+
 export default function RaceBanner({ dark }: { dark: boolean }) {
-  const [playing, setPlaying] = useState(false)
+  const [autoplay, setAutoplay] = useState(false)
+  const [driving,setDriving] = useState(false)
+  const [paused,setPaused] = useState(false)
+  const [settings,setSettings] = useState(false)
+  const [controls] = useState(()=>new DriveControls())
+  const [fullscreen,setFullscreen] = useState(false)
+  const [resetId,setResetId] = useState(0)
+  const banner = useRef<HTMLDivElement>(null)
+  const instruments = useRef<Instruments>(null)
+  const [countdown,setCountdown] = useState(-1)
+  const [resetting,setResetting] = useState(false)
+  const [reactionMs,setReactionMs] = useState<number|null>(null)
+  const reactionArm = useRef<{lightsOut:number,gas:number,brake:number,steer:number}|null>(null)
+  const reactionTimer = useRef<number|undefined>(undefined)
+  const [dnf,setDnf] = useState<{lap:number,time:number,damage:number,items:DamageItem[]}|null>(null)
+  const [hoveredMarker,setHoveredMarker] = useState<string|null>(null)
+  const [pinnedMarker,setPinnedMarker] = useState<string|null>(null)
+  const activeMarker = hoveredMarker ?? pinnedMarker
+  const markerNodes = useRef(new Map<string,HTMLButtonElement>())
+  const running = driving ? !paused : autoplay
   const [rain, setRain] = useState(false)
   const [available, setAvailable] = useState(false)
   const [fallback, setFallback] = useState(false)
-  const [lights, setLights] = useState(0)
-  const [lightsOut, setLightsOut] = useState(false)
+  const [gridReady,setGridReady] = useState(false)
   const canvas = useRef<HTMLCanvasElement>(null)
   const lens = useRef<HTMLDivElement>(null)
 
+  const playing = available && running && !settings && !countdown && !resetting && !dnf
+  const initialStart = countdown<0
+  const counting = gridReady && running && !settings && countdown!==0 && !resetting && !dnf
+
+  function clearReaction() {
+    reactionArm.current = null
+    if (reactionTimer.current !== undefined) {
+      window.clearTimeout(reactionTimer.current)
+      reactionTimer.current = undefined
+    }
+    setReactionMs(null)
+  }
+
+  useEffect(()=>{
+    if (counting) return startLights(initialStart ? 0 : 1,setCountdown,()=>{
+      if (driving) {
+        const snap = controls.read()
+        reactionArm.current = {
+          lightsOut: performance.now(),
+          gas: snap.gas,
+          brake: snap.brake,
+          steer: snap.steer,
+        }
+      }
+      setCountdown(0)
+    })
+  },[counting,initialStart,driving,controls])
+
+  useEffect(()=>{
+    return ()=>{
+      if (reactionTimer.current !== undefined) window.clearTimeout(reactionTimer.current)
+    }
+  },[])
+
+  useEffect(()=>{
+    if (!driving || settings || dnf || resetting || paused) {
+      reactionArm.current = null
+    }
+  },[driving,settings,dnf,resetting,paused])
+
+  useEffect(()=>{
+    if (!resetting) return
+    const midpoint = window.setTimeout(()=>{
+      controls.reset()
+      clearReaction()
+      setDnf(null)
+      setHoveredMarker(null)
+      setPinnedMarker(null)
+      markerNodes.current.clear()
+      setResetId(id=>id+1)
+    },1000)
+    const finish = window.setTimeout(()=>setResetting(false),2000)
+    return ()=>{
+      window.clearTimeout(midpoint)
+      window.clearTimeout(finish)
+    }
+  },[controls,resetting])
+
+  const togglePlayback = () => {
+    clearReaction()
+    if (driving) setPaused(running)
+    else setAutoplay(!running)
+    setCountdown(running ? 0 : 1)
+  }
+
+  // Global pause/resume shortcut (Space or P) independent of the active input mode,
+  // especially useful with mouse steering so moving toward the pause button won't steer.
+  useEffect(()=>{
+    const onKeyDown = (event:KeyboardEvent) => {
+      if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return
+      if (settings || dnf || resetting || !gridReady || fallback) return
+      const target = event.target as HTMLElement | null
+      if (target && target.closest('input, textarea, select, [contenteditable]')) return
+      const key = event.key.toLowerCase()
+      if (key==='p' || event.code==='Space') {
+        if (event.code==='Space' && target?.closest('button, a')) return
+        event.preventDefault()
+        clearReaction()
+        if (driving) setPaused(running)
+        else setAutoplay(!running)
+        setCountdown(running ? 0 : 1)
+      }
+    }
+    window.addEventListener('keydown',onKeyDown)
+    return ()=>window.removeEventListener('keydown',onKeyDown)
+  },[driving,running,settings,dnf,resetting,gridReady,fallback])
+
+  function trackMouse(event:PointerEvent<HTMLDivElement>) {
+    if (!driving || !running || settings || dnf || resetting || event.pointerType!=='mouse') return
+    const rect = event.currentTarget.getBoundingClientRect()
+    const overButton = (event.target as Element).closest('button')
+    // Remember aim through the lights, but do not carry a menu click into the race.
+    const buttons = !playing || (overButton && event.type==='pointerdown') ? 0 : event.buttons
+    controls.moveMouse(event.clientX-rect.left,rect.width,buttons)
+  }
+
+  useEffect(()=>{
+    const sync = ()=>setFullscreen(document.fullscreenElement===banner.current)
+    const escape = (event:KeyboardEvent)=>{
+      if (event.key==='Escape' && !document.fullscreenElement && !settings) setFullscreen(false)
+    }
+    document.addEventListener('fullscreenchange',sync)
+    document.addEventListener('keydown',escape)
+    return ()=>{
+      document.removeEventListener('fullscreenchange',sync)
+      document.removeEventListener('keydown',escape)
+    }
+  },[settings])
+
+  async function expand() {
+    const element = banner.current
+    if (!element) return
+    if (fullscreen) {
+      if (document.fullscreenElement===element) await document.exitFullscreen()
+      setFullscreen(false)
+    } else {
+      // Fall back to filling the viewport on mobile browsers without fullscreen.
+      try { await element.requestFullscreen() }
+      catch { setFullscreen(true) }
+    }
+  }
+
   useEffect(() => {
     const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
-    const sync = () => setPlaying(!motion.matches)
+    const sync = () => setAutoplay(!motion.matches)
     sync()
     motion.addEventListener('change', sync)
     return () => motion.removeEventListener('change', sync)
@@ -30,12 +192,9 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
     }
     let disposed = false
     let cleanup: (()=>void) | undefined
-    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     const style = getComputedStyle(document.documentElement)
     const timers:number[] = []
     const rafs:number[] = []
-    let launched = reduced
-    let startWake: (()=>void) | undefined
 
     const yieldPaint = () => new Promise<void>(resolve => {
       const r = requestAnimationFrame(() => {
@@ -45,62 +204,92 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
       rafs.push(r)
     })
 
-    // Start fetching the circuit module asynchronously right away (non-blocking)
-    // so it is already downloaded by the time the 5 red lights finish counting.
-    const modulePromise = import('./circuit')
-
-    // Real-F1-style cadence: rock-solid identical intervals for 0 -> 1 -> 2 -> 3 -> 4 -> 5,
-    // then hold on ALL 5 red lights while the track builds, compiles WebGL shaders,
-    // and warms up frames — and press "LIGHTS OUT" (0) the instant it is ready to go.
-    const lightStepMs = 820
-    const minHoldMs = 520
-
-    const waitMs = (ms:number) => new Promise<void>(resolve => {
-      timers.push(window.setTimeout(resolve, ms))
-    })
-
     const boot = async () => {
       try {
-        // Build the track in ~8ms async slices, compile shaders asynchronously,
-        // and yield between warmup frames so the entire page stays responsive
-        // throughout the 5-light hold.
         const prepare = async () => {
-          const {createCircuit} = await modulePromise
+          const {createCircuit} = await import('./circuit')
           if (disposed) return false
-          await yieldPaint()
-          if (disposed) return false
-          const race = await createCircuit(element, () => disposed)
+          const phase = Number(style.getPropertyValue('--night')) || 0
+          const race = await createCircuit(element, () => disposed, phase, ()=>{
+            setGridReady(true)
+          })
           if (!race) return false
           if (disposed) { race.dispose(); return false }
           let last = 0, frame = 0, weather = 0, residue = 0
           let lineWater = 0, standingWater = 0
           const draw = (time:number) => {
-            const elapsed = last ? (time-last)/1000 : 0
-            const dt = Math.min(elapsed,.033)
+            const moving = element.dataset.playing === 'true'
+            const isDnf = element.dataset.dnf === 'true'
+            const realElapsed = last ? Math.min(.1,Math.max(0,time-last)/1000) : 0
+            const rawElapsed = (moving || isDnf) && last ? Math.max(0,time-last)/1000 : 0
+            const elapsed = moving ? rawElapsed : 0
+            const dt = Math.min(elapsed,element.dataset.driving==='true' ? .15 : .033)
             last=time
             const phase = Number(style.getPropertyValue('--night')) || 0
-            const moving = launched && element.dataset.playing === 'true'
+            const targetPhase = element.dataset.dark==='true' ? 1 : 0
             // Rain clears before the surface. Tyres clear the racing line
             // while water remains on the less travelled parts of the road.
+            // Keep weather transitions and rain falling even when paused/counting down.
             const raining = element.dataset.rain==='true'
-            weather = Math.max(0,Math.min(1,weather+(raining?1:-1)*elapsed/9))
-            lineWater = raining ? Math.min(1,lineWater+elapsed/9) : Math.max(0,lineWater-elapsed/17)
-            standingWater = raining ? Math.min(1,standingWater+elapsed/9) : Math.max(0,standingWater-elapsed/32)
+            weather = Math.max(0,Math.min(1,weather+(raining?1:-1)*realElapsed/9))
+            lineWater = raining ? Math.min(1,lineWater+realElapsed/9) : Math.max(0,lineWater-realElapsed/17)
+            standingWater = raining ? Math.min(1,standingWater+realElapsed/9) : Math.max(0,standingWater-realElapsed/32)
             const rain = ease(weather)
-            residue = Math.max(rain,residue-elapsed/15)
-            if(lens.current) lens.current.style.opacity=String(residue)
-            race.draw(moving ? dt : 0,phase,rain,ease(lineWater),ease(standingWater))
-            const changing = raining ? weather<1 : standingWater>0 || residue>0
-            frame = moving || changing || (phase>0 && phase<1) ? requestAnimationFrame(draw) : 0
+            residue = Math.max(rain,residue-realElapsed/15)
+            if(lens.current) {
+              lens.current.style.opacity=String(residue)
+              const dripState = residue>0 ? 'running' : 'paused'
+              for (const child of lens.current.children) {
+                (child as HTMLElement).style.animationPlayState = dripState
+              }
+            }
+            const input = element.dataset.driving==='true' ? controls.read() : undefined
+            const arm = reactionArm.current
+            if (moving && input && arm) {
+              const gasReact = input.gas>.05 && arm.gas<=.05
+              const brakeReact = input.brake>.05 && arm.brake<=.05
+              const steerReact = Math.abs(input.steer-arm.steer)>.12
+              if (gasReact || brakeReact || steerReact) {
+                const ms = Math.max(0,Math.round(performance.now()-arm.lightsOut))
+                reactionArm.current = null
+                setReactionMs(ms)
+                if (reactionTimer.current !== undefined) window.clearTimeout(reactionTimer.current)
+                reactionTimer.current = window.setTimeout(()=>{
+                  reactionTimer.current = undefined
+                  setReactionMs(null)
+                },5000)
+              }
+            }
+            const resetToken = Number(element.dataset.reset) || 0
+            const telemetry = race.draw(dt,phase,rain,ease(lineWater),ease(standingWater),input,isDnf ? rawElapsed : elapsed,realElapsed,resetToken)
+            if (telemetry) instruments.current?.update(telemetry)
+            if (telemetry?.dnf) {
+              setHoveredMarker(null)
+              setPinnedMarker(null)
+              setDnf({lap:telemetry.lap,time:telemetry.lapTime,
+                damage:Math.floor(telemetry.damage*100),items:telemetry.dnf})
+            }
+            if (telemetry?.markers) {
+              for (const m of telemetry.markers) {
+                const node = markerNodes.current.get(m.id)
+                if (!node) continue
+                node.style.transform = `translate3d(${m.x.toFixed(1)}px,${m.y.toFixed(1)}px,0)`
+                node.dataset.visible = String(m.visible)
+                node.dataset.side = m.x > element.clientWidth * .55 ? 'right' : 'left'
+              }
+            }
+            const weatherActive = raining || weather>0 || lineWater>0 || standingWater>0 || residue>0
+            const themeTransitioning = Math.abs(targetPhase-phase)>.001
+            frame = moving || telemetry?.animating || weatherActive || themeTransitioning ? requestAnimationFrame(draw) : 0
           }
           const wake = () => {
             if (!frame) {
-              last=0
+              last=performance.now()
               frame=requestAnimationFrame(draw)
             }
           }
           const observer = new MutationObserver(wake)
-          observer.observe(element,{attributes:true,attributeFilter:['data-playing','data-dark','data-rain']})
+          observer.observe(element,{attributes:true,attributeFilter:['data-playing','data-dnf','data-dark','data-rain','data-driving','data-reset']})
           // Coalesce resize events with the next frame, including when paused.
           const resize = new ResizeObserver(wake)
           resize.observe(element)
@@ -123,44 +312,11 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
           await yieldPaint()
           if (disposed) return false
           race.draw(0, initPhase, 0, 0, 0)
-          startWake = () => {
-            last = performance.now()
-            wake()
-          }
           return true
         }
 
-        if (!reduced) {
-          // Preserve a steady ~820ms interval between every light (no drift catch-up).
-          for (let n=1;n<=5;n++) {
-            await waitMs(lightStepMs)
-            if (disposed) return
-            setLights(n)
-            await yieldPaint()
-            if (disposed) return
-          }
-
-          // Hold on all 5 red lights while the track builds, shaders compile
-          // asynchronously, and warmup frames run with yields between steps.
-          const holdStart = performance.now()
-          const ready = await prepare()
-          if (!ready || disposed) return
-          const remaining = minHoldMs - (performance.now() - holdStart)
-          if (remaining > 0) {
-            await waitMs(remaining)
-            if (disposed) return
-          }
-        } else {
-          const ready = await prepare()
-          if (!ready || disposed) return
-        }
-
-        // LIGHTS OUT AND AWAY WE GO!
-        launched = true
-        setLights(0)
-        setLightsOut(true)
+        if (!await prepare() || disposed) return
         setAvailable(true)
-        startWake?.()
       } catch {
         if (!disposed) setFallback(true)
       }
@@ -173,10 +329,13 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
       rafs.forEach(id=>cancelAnimationFrame(id))
       cleanup?.()
     }
-  }, [])
+  }, [controls])
 
   return (
-    <div className={styles.banner} role="group"
+    <div ref={banner} className={styles.banner} data-fullscreen={fullscreen} data-manual={driving} role="group"
+      onPointerMove={trackMouse} onPointerDown={trackMouse} onPointerUp={trackMouse}
+      onPointerLeave={event=>{if (event.pointerType==='mouse') controls.releaseMouse()}}
+      onPointerCancel={event=>{if (event.pointerType==='mouse') controls.releaseMouse()}}
       aria-label={`A drone follows a blue Formula 1 car around a circuit ${dark ? 'under floodlights' : 'in daylight'}.`}>
       {fallback && <svg viewBox="0 0 900 260" preserveAspectRatio="xMidYMin slice" aria-hidden>
         <defs>
@@ -206,37 +365,82 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
         <path stroke="#d5e8ff" strokeWidth="10" strokeDasharray="40 40" d="M0 157h900M0 247h900"/>
         <Racer/>
       </svg>}
-      <canvas ref={canvas} data-playing={playing} data-dark={dark} data-rain={rain}
-        style={{opacity: available ? 1 : 0}} aria-hidden/>
-      <div className={`${styles.loading} ${lightsOut || fallback ? styles.loaded : ''}`}
-        data-dark={dark} role="status" aria-live="polite" aria-hidden={lightsOut || fallback}>
-        <div className={styles.gantry} aria-label="Five red lights race start countdown">
+      <canvas ref={canvas} data-playing={playing} data-dnf={Boolean(dnf)} data-driving={driving} data-reset={resetId} data-dark={dark} data-rain={rain}
+        style={{opacity: gridReady && !fallback ? 1 : 0}} aria-hidden/>
+      {gridReady && !fallback && (counting && countdown>0 || !available && running && !settings && !resetting && countdown===0) &&
+      <div className={styles.loading} role="status" aria-live="polite">
+        <div className={styles.gantry} aria-label={countdown ? `Resuming, light ${countdown} of 5` : 'Five red lights race start countdown'}>
           {Array.from({length:5},(_,i)=>(
             <span key={i} className={styles.pod}>
-              <i className={lights>i ? styles.lit : undefined}/>
-              <i className={lights>i ? styles.lit : undefined}/>
+              <i className={(countdown || 5)>i ? styles.lit : undefined}/>
+              <i className={(countdown || 5)>i ? styles.lit : undefined}/>
             </span>
           ))}
         </div>
-      </div>
+      </div>}
       <div ref={lens} className={styles.lens} aria-hidden>
         {Array.from({length:5},(_,i)=>
           <i key={i} style={{left:`${(i*37+7)%94}%`,width:1.5+i%3*.5,height:10+i%4*3,
             animationDuration:`${7+i%4}s`,animationDelay:`-${i*1.9}s`,
-            animationPlayState:playing?'running':'paused'}}/>)}
+            animationPlayState:'paused'}}/>)}
       </div>
-      {available && <button className={styles.rain} aria-label="Rain" aria-pressed={rain}
-        title={rain?'Switch to dry weather':'Switch to rain'} onClick={()=>setRain(!rain)}>
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
-          strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-          <path d="M5 14a4 4 0 0 1 0-8 6 6 0 0 1 11.4 1.2A3.5 3.5 0 1 1 19 14H5Z"/>
-          <path d="m8 17-1 2m6-2-2 4m7-4-1 2"/>
-        </svg>
-      </button>}
-      {available && <button aria-label={playing ? 'Pause race animation' : 'Play race animation'}
-        onClick={() => setPlaying(!playing)}>
+      {resetting && <div role="status" className={styles.resetTransition}>Back to pole</div>}
+      {dnf && <>
+        <div className={styles.markerLayer} aria-label="Car damage markers">
+          {dnf.items.map(item=>(
+            <button
+              key={item.id}
+              type="button"
+              ref={el=>{
+                if (el) markerNodes.current.set(item.id,el)
+                else markerNodes.current.delete(item.id)
+              }}
+              className={styles.markerPin}
+              data-status={item.status}
+              data-active={activeMarker===item.id}
+              data-visible="false"
+              aria-label={`${item.label} — ${item.status}`}
+              onMouseEnter={()=>setHoveredMarker(item.id)}
+              onMouseLeave={()=>setHoveredMarker(prev=>prev===item.id?null:prev)}
+              onFocus={()=>setHoveredMarker(item.id)}
+              onBlur={()=>setHoveredMarker(prev=>prev===item.id?null:prev)}
+              onClick={()=>setPinnedMarker(prev=>prev===item.id?null:item.id)}>
+              <span aria-hidden="true">{item.status==='lost'?'×':item.status==='broken'?'!':'•'}</span>
+              <em className={styles.markerTip}>{item.label} · {item.status}</em>
+            </button>
+          ))}
+        </div>
+        <div className={styles.dnf}>
+          <div className={styles.result} role="status">
+            <strong>DNF</strong>
+            <span>Lap {dnf.lap} · {clock(dnf.time)}</span>
+            <b>Damage {dnf.damage}%</b>
+          </div>
+          <button onClick={()=>{setCountdown(1);setResetting(true)}}>Reset</button>
+        </div>
+      </>}
+      {gridReady && !fallback && !dnf && <RaceInstruments ref={instruments} reactionMs={!settings && !paused ? reactionMs : null}/>}
+      {gridReady && !fallback && <DrivingPanel controls={controls} active={driving} playing={playing}
+        fullscreen={fullscreen} expand={expand} reset={()=>{clearReaction();setCountdown(1);setResetting(true)}}
+        rain={rain} toggleRain={()=>setRain(!rain)}
+        onSettings={open=>{
+          if (open) clearReaction()
+          setSettings(open)
+          setCountdown(!open && running ? 1 : 0)
+        }} toggle={()=>{
+          if (fullscreen) void expand()
+          clearReaction()
+          setDnf(null)
+          setHoveredMarker(null)
+          setPinnedMarker(null)
+          markerNodes.current.clear()
+          setPaused(false)
+          setDriving(!driving)
+        }}/>}
+      {gridReady && !fallback && !dnf && <button aria-label={running ? 'Pause race animation' : 'Play race animation'}
+        onClick={togglePlayback}>
         <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden>
-          <path d={playing ? 'M5 4h3v12H5zm7 0h3v12h-3z' : 'M6 3v14l11-7z'}/>
+          <path d={running ? 'M5 4h3v12H5zm7 0h3v12h-3z' : 'M6 3v14l11-7z'}/>
         </svg>
       </button>}
     </div>

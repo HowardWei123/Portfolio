@@ -1,7 +1,10 @@
+import { Barriers, Driver } from './driver'
+import type { DriveInput } from './driveControls'
 import * as T from 'three'
 import { makeCar } from './raceCar'
+import { createDamage, type DamageItem } from './raceDamage'
 
-import {length,point,right,at,heading,positionAt,carHeading,speedAt,advance,pitchAt,straightAero,crossover,hairpins,roadHalfAt,laneWidth,segLanesAt} from './raceRoute'
+import {length,point,right,at,heading,positionAt,carHeading,speedAt,advance,pitchAt,ActiveAero,crossover,hairpins,roadHalfAt,laneWidth,segLanesAt,brakingBoards} from './raceRoute'
 import {makeKerbs,wallDistance} from './raceKerbs'
 import { createSky } from './raceSky'
 
@@ -11,7 +14,7 @@ import { createDrone } from './raceDrone'
 import { raceLighting } from './raceLighting'
 import { createWeather } from './raceWeather'
 
-export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () => boolean = () => false) {
+export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () => boolean, initialPhase:number, onGridReady:()=>void) {
   const sliceBudgetMs = 8
   let sliceStart = performance.now()
   const yieldSlice = () => new Promise<void>(resolve => window.setTimeout(resolve, 0))
@@ -36,7 +39,8 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
   scene.add(ambient,sun)
   const weather = createWeather(scene)
   const lighting = raceLighting(weather.reflectors,weather.tailLight)
-  const {car,updateSuspension,setWeather,setAero} = makeCar(lighting.paint)
+  const {car,parts,updateSuspension,resetSuspension,setWeather,setAero} = makeCar(lighting.paint)
+  const damage = createDamage(scene,parts)
   scene.add(car)
 
   const underpasses = [990,3280]
@@ -91,18 +95,24 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
     return true
   }
   // Track surface strips follow road elevation and smooth changing lane widths.
-  function strip(a:number,b:number,material:T.Material,y:number,from=0,to=length,flat=false) {
+  function strip(a:number,b:number,material:T.Material,y:number,from:number,to:number,flat=false) {
     const vertices:number[] = [], triangles:number[] = []
     const lineOffsets:number[] = []
     const roadUVs:number[] = []
     const trackEdges:number[] = []
-    stations.forEach(({center,normal},i)=>{
+    // Subdivide asphalt across width so tight turns have no diagonal line skew.
+    const cols = material===asphalt ? 8 : 1
+    const row = cols+1
+    for (let i=from;i<=to;i++) {
+      const {center,normal} = stations[i]
       const s = i*length/segments
       const edge = roadHalfAt(s)
       const line = material===asphalt ? positionAt(s,0).sub(center).dot(normal) : 0
       const baseY = flat ? y : center.y+y
-      const offsets = material===asphalt ? [-(edge+1.65), edge+1.65] : [a,b]
-      for (const offset of offsets) {
+      const minOff = material===asphalt ? -(edge+1.65) : a
+      const maxOff = material===asphalt ? edge+1.65 : b
+      for (let c=0;c<=cols;c++) {
+        const offset = minOff + (maxOff-minOff)*(c/cols)
         vertices.push(center.x+normal.x*offset,baseY,center.z+normal.z*offset)
         if(material===asphalt) {
           lineOffsets.push(offset-line)
@@ -110,10 +120,13 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
           trackEdges.push(edge)
         }
       }
-      if (!i || s < from || s > to) return
-      const j = i*2
-      triangles.push(j-2,j-1,j,j,j-1,j+1)
-    })
+      if (i===from) continue
+      const j = (i-from)*row
+      for (let c=0;c<cols;c++) {
+        const p0 = j-row+c, p1 = p0+1, p2 = j+c, p3 = p2+1
+        triangles.push(p0,p1,p2,p2,p1,p3)
+      }
+    }
     const geometry = new T.BufferGeometry()
     geometry.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
     if(lineOffsets.length) geometry.setAttribute('lineOffset',new T.Float32BufferAttribute(lineOffsets,1))
@@ -122,7 +135,8 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
     geometry.setIndex(triangles)
     scene.add(new T.Mesh(geometry,material))
   }
-  strip(-8.15,8.15,asphalt,0)
+  const gridEnd = Math.ceil(660*segments/length/24)*24
+  strip(-8.15,8.15,asphalt,0,0,gridEnd)
   // Helper checking whether a world point sits strictly outside all track barrier walls.
   const outsideTrack = (x:number,z:number,pad=0) => nearStations(x,z,26,i=>{
     const st = stations[i]
@@ -166,12 +180,10 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
   }
   embankment(1,42)
   embankment(-1,-42)
-  scene.add(makeKerbs(paint,blue))
 
   // Reserve the complete shoreline, including the end caps. The water and
   // footprint tests use the same cross sections, not a building's nearest bend.
   const shore = {start:1900,end:2640,inner:15,outer:125}
-  strip(-shore.outer,-shore.inner,city.water,-.006,shore.start,shore.end,true)
   const waterLines = stations.flatMap(({center,normal},i)=>{
     const s = i*length/segments
     if (s<shore.start-2 || s>shore.end+2) return []
@@ -183,8 +195,19 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
     line.closestPointToPoint(pos,true,nearest).distanceToSquared(pos)>(r+4)**2)
 
   // Batch track furniture by material so an entire lap takes few draw calls.
-  const batches = new Map<T.Material,{matrices:T.Matrix4[],colors?:T.Color[]}>()
+  const startLineS = 308
+  const poleS = startLineS - 8
+  // The launch view fades out at 330 m. Include a margin for the drone,
+  // long walkways and large buildings, independent of the viewport aspect.
+  const origin = point(poleS)
+  const nearGrid = (x:number,z:number) => (x-origin.x)**2+(z-origin.z)**2 < 450**2
+  type Batches = Map<T.Material,{matrices:T.Matrix4[],colors?:T.Color[]}>
+  const localBatches:Batches = new Map()
+  const distantBatches:Batches = new Map()
+  let gridRendered = false
   const pushInstance = (mat:T.Material,matrix:T.Matrix4,tint?:T.Color) => {
+    const e = matrix.elements
+    const batches = !gridRendered && nearGrid(e[12],e[14]) ? localBatches : distantBatches
     let batch = batches.get(mat)
     if (!batch) { batch = {matrices:[]}; batches.set(mat,batch) }
     batch.matrices.push(matrix.clone())
@@ -318,6 +341,324 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
     inds.push(j,j+1,j+2, j,j+2,j+3)
   }
 
+  const cityLamp = new T.MeshBasicMaterial()
+  const cityGlow = new T.MeshBasicMaterial({
+    color:0xffd89c,transparent:true,depthWrite:false,blending:T.AdditiveBlending,opacity:0,
+  })
+  // Crisp checkered start/finish line near the middle of the start/finish straight,
+  // plus a full real-life 20-car staggered F1 starting grid with P1 aligned to the
+  // ideal dry racing line and thin white grid box brackets.
+  {
+    const cols = 18, rows = 4
+    const totalW = roadHalfAt(startLineS)*2, cellW = totalW/cols, cellD = .72
+    const cwVerts:number[] = [], cwInds:number[] = []
+    const cbVerts:number[] = [], cbInds:number[] = []
+    const sMin = startLineS - rows*cellD*.5
+    const sMax = startLineS + rows*cellD*.5
+    // Crisp jet-black edge trim ahead and behind so the checkered pattern pops off gray asphalt.
+    for (const bs of [sMin-.16,sMax]) {
+      addQuad(
+        cbVerts,cbInds,
+        at(bs,-totalW*.5,.017),at(bs,totalW*.5,.017),
+        at(bs+.16,totalW*.5,.017),at(bs+.16,-totalW*.5,.017),
+      )
+    }
+    for (let r=0;r<rows;r++) {
+      const s0 = startLineS + (r-rows*.5)*cellD
+      const s1 = s0 + cellD
+      for (let c=0;c<cols;c++) {
+        const x0 = -totalW*.5 + c*cellW
+        const x1 = x0 + cellW
+        const isWhite = (r+c)%2===0
+        addQuad(
+          isWhite ? cwVerts : cbVerts,
+          isWhite ? cwInds : cbInds,
+          at(s0,x0,.018),at(s0,x1,.018),
+          at(s1,x1,.018),at(s1,x0,.018),
+        )
+      }
+    }
+    const cwGeo = new T.BufferGeometry()
+    cwGeo.setAttribute('position',new T.Float32BufferAttribute(cwVerts,3))
+    cwGeo.setIndex(cwInds)
+    scene.add(new T.Mesh(cwGeo,checkWhiteMat))
+    const cbGeo = new T.BufferGeometry()
+    cbGeo.setAttribute('position',new T.Float32BufferAttribute(cbVerts,3))
+    cbGeo.setIndex(cbInds)
+    scene.add(new T.Mesh(cbGeo,checkBlackMat))
+    // Determine the pole side from the ideal dry racing line, then widen the
+    // two staggered starting grid rows so they span almost 3/4 of the road.
+    const p1Center = point(poleS), p1Normal = right(poleS)
+    const rawPole = positionAt(poleS,0).sub(p1Center).dot(p1Normal)
+    const poleSign = rawPole >= 0 ? 1 : -1
+    const poleHalfRoad = roadHalfAt(poleS)
+    const gridSideOffset = poleHalfRoad * .56
+    const poleLane = poleSign * gridSideOffset
+    const oppLane = -poleLane
+    const gHalf = 1.24, gLen = 2.6, gLine = .08
+    for (let slot=0;slot<20;slot++) {
+      const slotS = poleS - slot*8
+      const slotX = slot%2===0 ? poleLane : oppLane
+      // Position front stop bar just ahead of the car's front tyres (z = -1.7 m).
+      const gFront = slotS + 1.85
+      const gBack = gFront - gLen
+      // Thin white front stop bar.
+      addQuad(
+        dashVertices,dashIndices,
+        at(gFront,slotX-gHalf,.015),at(gFront,slotX+gHalf,.015),
+        at(gFront+gLine,slotX+gHalf,.015),at(gFront+gLine,slotX-gHalf,.015),
+      )
+      // Thin white left/right side rails.
+      for (const sx of [-gHalf,gHalf]) {
+        addQuad(
+          dashVertices,dashIndices,
+          at(gBack,slotX+sx-gLine*.5,.015),at(gBack,slotX+sx+gLine*.5,.015),
+          at(gFront+gLine,slotX+sx+gLine*.5,.015),at(gFront+gLine,slotX+sx-gLine*.5,.015),
+        )
+      }
+    }
+  }
+  const poleLaneOffset = (()=>{
+    const p1Center = point(poleS), p1Normal = right(poleS)
+    const rawPole = positionAt(poleS,0).sub(p1Center).dot(p1Normal)
+    const poleSign = rawPole >= 0 ? 1 : -1
+    return poleSign * roadHalfAt(poleS) * .56
+  })()
+  if (dashIndices.length) {
+    const dg = new T.BufferGeometry()
+    dg.setAttribute('position',new T.Float32BufferAttribute(dashVertices,3))
+    dg.setIndex(dashIndices)
+    scene.add(new T.Mesh(dg,streetLine))
+  }
+  dashVertices.length = dashIndices.length = 0
+  const barriers = new Barriers()
+  function buildBarrier(i:number,side:number) {
+    const barrier = (s:number)=>at(s,side*wallDistance(s,side))
+    // Join neighbouring wall sections smoothly with exact pitch along hills
+    // so barriers and catch fences never stair-step or kink jaggedly.
+    const s=i*length/segments
+    const a=barrier(s)
+    const b=barrier(Math.min(i+2,segments)*length/segments)
+    barriers.add(a,b,side)
+    const mid=a.clone().lerp(b,.5)
+    const horiz = Math.hypot(b.x-a.x,b.z-a.z)
+    const slope = Math.atan2(b.y-a.y,horiz)
+    const segLen = a.distanceTo(b)+.02
+    const pose = new T.Object3D()
+    pose.rotation.order = 'YXZ'
+    pose.rotation.y = Math.atan2(b.x-a.x,b.z-a.z)
+    pose.rotation.x = -slope
+    const panel = (mat:T.Material,y:number,h:number,w:number)=>{
+      pose.position.copy(mid).setY(mid.y+y)
+      pose.scale.set(w,h,segLen)
+      pose.updateMatrix()
+      pushInstance(mat,pose.matrix)
+    }
+    const stripeMat = Math.floor(s/24)%2===0 ? paint : blue
+    panel(steel,.91,1.82,.38)
+    panel(base,.18,.36,.52)
+    panel(stripeMat,.96,1.22,.48)
+    panel(mid.z>555 && mid.x>80 ? city.cyan : cap,1.72,.16,.5)
+    // Tall see-through FIA-style catch fence perched on top of the barrier.
+    panel(fenceMeshMat,3.22,2.85,.03)
+    panel(steel,4.64,.07,.08)
+    panel(steel,3.25,.05,.05)
+    if (i%4===0) {
+      pose.rotation.x = 0
+      pose.position.copy(a).setY(a.y+3.2)
+      pose.scale.set(.09,2.9,.09)
+      pose.updateMatrix()
+      pushInstance(steel,pose.matrix)
+    }
+  }
+  function buildLamp(i:number,side:number) {
+    const s=i*length/segments
+    if(i%24===0 && !nearSpan(s,crossover.under,16)) {
+      const wall = wallDistance(s,side)
+      block(steel,s,side*wall,5,.22,10,.22)
+      block(lamp,s,side*(wall-.85),10,2,.65,1.4)
+      lighting.add(s,at(s,side*(wall-.85),10),lamp.color)
+      const light = new T.Mesh(beam,glow)
+      light.position.copy(at(s,side*5.1,5))
+      light.rotation.order='YXZ'
+      light.rotation.y=heading(s)
+      light.rotation.z=-side*.72
+      scene.add(light)
+    }
+  }
+  const cube = new T.BoxGeometry()
+  async function flushBatches(batches:Batches) {
+    for (const [material,{matrices,colors}] of batches) {
+      if (await maybeYield()) return false
+      const shape = material === roundGlass ? new T.CylinderGeometry(.5,.5,1,24)
+        : material === pine ? new T.ConeGeometry(.55,1,8)
+        : material === cityGlow ? new T.CircleGeometry(.5,16)
+        : material === fenceMeshMat ? new T.PlaneGeometry(1,1)
+        : material === trees || material === palm || material === shrub ? new T.IcosahedronGeometry(.55,1) : cube
+      const instances = new T.InstancedMesh(shape,material,matrices.length)
+      matrices.forEach((matrix,i)=>{
+        if (material === fenceMeshMat) {
+          const pos = new T.Vector3(), quat = new T.Quaternion(), scl = new T.Vector3()
+          matrix.decompose(pos,quat,scl)
+          // PlaneGeometry faces Z; rotate 90° around Y so it spans along the barrier tangent.
+          quat.multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(0,1,0),Math.PI/2))
+          matrix.compose(pos,quat,new T.Vector3(scl.z,scl.y,1))
+        }
+        instances.setMatrixAt(i,matrix)
+        if (colors?.[i]) instances.setColorAt(i,colors[i])
+      })
+      if (colors?.length) instances.instanceColor!.needsUpdate = true
+      if (material === fenceMeshMat) instances.renderOrder = 2
+      scene.add(instances)
+    }
+    batches.clear()
+    return true
+  }
+
+  const day = new T.Color(0xc7e7ff), dusk = new T.Color(0xffac81), night = new T.Color(0x23345e)
+  const darkGrass = new T.Color(0x0d261e)
+  const darkRoad = new T.Color(0x263147)
+  const darkStreet = new T.Color(0x263147)
+  const lit = new T.Color(0xf4ffff)
+  const dimCityLit = new T.Color(0x8e7c5d)
+  // Start cleanly from a standing start centered in the widened P1 pole box
+  // and blend smoothly onto the ideal dry racing line over the launch straight.
+  let distance = poleS
+  let launchSpeed = 0
+  let launching = true
+  let gridBlend = 1
+  let follow = createDrone(camera,distance)
+  let driver:Driver | undefined
+  let aero = new ActiveAero()
+  let stoppedTime = 0
+  let reported = false
+  let lastResetToken = 0
+  let lap = 1, lapTime = 0, lastLap = 0, progress = poleS
+  let chaseScale = 1
+  let dnfItems:DamageItem[] = []
+  let dnfAnim = 0
+  const dnfDuration = 1.15
+  const dnfStartPos = new T.Vector3()
+  const dnfStartLook = new T.Vector3()
+  const dnfEndPos = new T.Vector3()
+  const dnfEndLook = new T.Vector3()
+  let dnfStartFov = 40
+  let dnfEndFov = 32
+  const camLook = new T.Vector3()
+  const projVec = new T.Vector3()
+  const carPivot2 = new T.Vector2()
+  const camDesired2 = new T.Vector2()
+  const tmpWorld = new T.Vector3()
+
+  function planDnfCamera(station:number,target:T.Vector3,yaw:number,items:DamageItem[],viewW:number,viewH:number) {
+    const debris = damage.debrisFocus(target,9)
+    const fwdX = -Math.sin(yaw), fwdZ = -Math.cos(yaw)
+    const rightX = Math.cos(yaw), rightZ = -Math.sin(yaw)
+    let frontBias = .2, sideBias = 0
+    for (const item of items) {
+      const w = item.status==='lost' ? 2 : item.status==='broken' ? 1.4 : 1
+      frontBias += -item.anchor[2]*w*.35
+      sideBias += item.anchor[0]*w*.4
+    }
+    const endSign = frontBias>=0 ? 1 : -1
+    const car2 = new T.Vector2(target.x,target.z)
+    // Close hero framing keeping the full car centered and clear of the viewport edges.
+    const aspect = viewW / Math.max(1,viewH)
+    const isFullscreen = viewH > 320
+    const compactPad = viewW < 460 ? .65 : 0
+    dnfEndFov = viewW < 460 ? 37 : aspect>1.15 ? 34 : T.MathUtils.clamp(2*Math.atan(.31*viewH/viewW)*180/Math.PI,36,56)
+    const fovRad = T.MathUtils.degToRad(dnfEndFov)
+    const minWidthDist = (isFullscreen ? 4.2 : 3.9) / Math.max(.25,Math.tan(fovRad*.5)*aspect)
+    const baseDist = T.MathUtils.clamp(Math.max(4.65+compactPad,minWidthDist)+Math.min(.7,debris.spread*.05),4.65,8.4)
+    const fwdAngle = Math.atan2(fwdZ,fwdX)
+    const fwd2 = new T.Vector2(fwdX,fwdZ)
+    const right2 = new T.Vector2(rightX,rightZ)
+    const debVec = new T.Vector2(debris.offsetX,debris.offsetZ)
+    const debLen = debVec.length()
+    const debDir = debLen>.2 ? debVec.clone().divideScalar(debLen) : null
+    let best:{score:number,pos:T.Vector2,dist:number,height:number} | undefined
+    for (const endOff of [0,Math.PI]) {
+      for (const sideSign of [-1,1]) {
+        for (const sweep of [.68,.95,1.22]) {
+          const angle = fwdAngle + endOff + sideSign*sweep
+          const dir = new T.Vector2(Math.cos(angle),Math.sin(angle))
+          const room = barriers.roomAt(station,car2,dir,baseDist+.9,.58)
+          const wantDist = Math.min(baseDist,Math.max(2.3,room-.08))
+          const clipped = barriers.clipCamera(station,car2,car2.clone().addScaledVector(dir,wantDist),.5)
+          const actualDist = clipped.point.distanceTo(car2)
+          if (actualDist < 2.0) continue
+          const endDot = dir.dot(fwd2)*endSign
+          const sideDot = dir.dot(right2)
+          const damageScore = endDot*1.0 + sideDot*Math.sign(sideBias||0)*.7
+          let debrisScore = 0
+          if (debDir) {
+            const align = debDir.dot(dir)
+            debrisScore = (1-Math.abs(align))*.95 + (align<0 ? .35 : -.25)
+          }
+          const clearanceScore = actualDist/baseDist*2.6
+          const height = T.MathUtils.clamp(1.6+(actualDist-4.2)*.26+(1-actualDist/baseDist)*.9,1.6,2.85)
+          const score = clearanceScore + damageScore + debrisScore
+          if (!best || score>best.score) best = {score,pos:clipped.point,dist:actualDist,height}
+        }
+      }
+    }
+    if (best) {
+      dnfEndPos.set(best.pos.x,target.y+best.height,best.pos.y)
+    } else {
+      dnfEndPos.set(target.x+fwdX*3.2,target.y+2.4,target.z+fwdZ*3.2)
+    }
+    // Center the DNF camera directly on the driver's helmet in the cockpit.
+    car.updateMatrixWorld(true)
+    tmpWorld.set(0,.64,-.27)
+    car.localToWorld(tmpWorld)
+    dnfEndLook.copy(tmpWorld)
+  }
+
+  function projectMarkers(items:DamageItem[],viewW:number,viewH:number) {
+    const raw:{id:string,x:number,y:number,visible:boolean}[] = []
+    for (const item of items) {
+      tmpWorld.set(item.anchor[0],item.anchor[1],item.anchor[2])
+      car.localToWorld(tmpWorld)
+      projVec.copy(tmpWorld).project(camera)
+      const inFront = projVec.z>=-1 && projVec.z<=1
+      const x = (projVec.x*.5+.5)*viewW
+      const y = (-projVec.y*.5+.5)*viewH
+      const visible = inFront && x>=-16 && x<=viewW+16 && y>=-16 && y<=viewH+16
+      raw.push({id:item.id,x,y,visible})
+    }
+    const minSep = 26
+    for (let pass=0;pass<5;pass++) {
+      for (let i=0;i<raw.length;i++) {
+        if (!raw[i].visible) continue
+        for (let j=i+1;j<raw.length;j++) {
+          if (!raw[j].visible) continue
+          const dx = raw[j].x-raw[i].x, dy = raw[j].y-raw[i].y
+          const d = Math.hypot(dx,dy)
+          if (d>=minSep) continue
+          const angle = d>.01 ? Math.atan2(dy,dx) : (i+j)*.9
+          const push = (minSep-d)*.5
+          raw[i].x -= Math.cos(angle)*push
+          raw[i].y -= Math.sin(angle)*push
+          raw[j].x += Math.cos(angle)*push
+          raw[j].y += Math.sin(angle)*push
+        }
+      }
+    }
+    return raw.map(m=>({
+      id:m.id,
+      x:T.MathUtils.clamp(m.x,14,Math.max(14,viewW-14)),
+      y:T.MathUtils.clamp(m.y,14,Math.max(14,viewH-14)),
+      visible:m.visible,
+    }))
+  }
+  car.rotation.order = 'YXZ'
+  // Render the launch straight with the actual race camera, car and grid.
+  // Keep these panels in station order for collision detection.
+  for (const side of [-1,1]) {
+    for (let i=0;i<gridEnd;i+=2) buildBarrier(i,side)
+    for (let i=0;i<gridEnd;i+=24) buildLamp(i,side)
+  }
+
   // Real-world inspired multi-district city road grid: streets cut across the
   // city at distinct angles per district (never hugging parallel to the track),
   // extending underneath the temporary walls and across the circuit itself.
@@ -420,13 +761,10 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
   // cross beneath the temporary walls. Suppress longitudinal track markings
   // directly inside the asphalt shader (zero flat dark overlay patches!) and
   // project each crossing precisely onto the track centerline.
-  const cityLamp = new T.MeshBasicMaterial()
-  const cityGlow = new T.MeshBasicMaterial({
-    color:0xffd89c,transparent:true,depthWrite:false,blending:T.AdditiveBlending,opacity:0,
-  })
   const crossingRanges:{s:number,halfLen:number,hasLeft:boolean,hasRight:boolean}[] = []
   const crossings:{px:number,pz:number,halfW:number}[] = []
   for (const rd of cityRoads) {
+    if (await maybeYield()) { dispose(); return null }
     for (let i=0;i<segments;i+=4) {
       const sApprox = i*length/segments
       const cApprox = stations[i].center
@@ -721,6 +1059,7 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
   // radius from raceRoute so islands, curbs, and radiating streets align
   // concentrically with both the track and the surrounding city roads.
   for (const hp of hairpins) {
+    if (await maybeYield()) { dispose(); return null }
     const {cx,cz,radius,y:cy,incoming,outgoing} = hp
     const islandR = Math.max(2.6,radius-8.6)
     const curb = new T.Mesh(new T.RingGeometry(islandR,islandR+.7,48),concrete)
@@ -921,87 +1260,6 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
       dashIndices.push(j,j+1,j+2)
     }
   }
-  // Crisp checkered start/finish line near the middle of the start/finish straight,
-  // plus a full real-life 20-car staggered F1 starting grid with P1 aligned to the
-  // ideal dry racing line and thin white grid box brackets.
-  const startLineS = 308
-  const poleS = startLineS - 8
-  {
-    const cols = 18, rows = 4
-    const totalW = roadHalfAt(startLineS)*2, cellW = totalW/cols, cellD = .72
-    const cwVerts:number[] = [], cwInds:number[] = []
-    const cbVerts:number[] = [], cbInds:number[] = []
-    const sMin = startLineS - rows*cellD*.5
-    const sMax = startLineS + rows*cellD*.5
-    // Crisp jet-black edge trim ahead and behind so the checkered pattern pops off gray asphalt.
-    for (const bs of [sMin-.16,sMax]) {
-      addQuad(
-        cbVerts,cbInds,
-        at(bs,-totalW*.5,.017),at(bs,totalW*.5,.017),
-        at(bs+.16,totalW*.5,.017),at(bs+.16,-totalW*.5,.017),
-      )
-    }
-    for (let r=0;r<rows;r++) {
-      const s0 = startLineS + (r-rows*.5)*cellD
-      const s1 = s0 + cellD
-      for (let c=0;c<cols;c++) {
-        const x0 = -totalW*.5 + c*cellW
-        const x1 = x0 + cellW
-        const isWhite = (r+c)%2===0
-        addQuad(
-          isWhite ? cwVerts : cbVerts,
-          isWhite ? cwInds : cbInds,
-          at(s0,x0,.018),at(s0,x1,.018),
-          at(s1,x1,.018),at(s1,x0,.018),
-        )
-      }
-    }
-    const cwGeo = new T.BufferGeometry()
-    cwGeo.setAttribute('position',new T.Float32BufferAttribute(cwVerts,3))
-    cwGeo.setIndex(cwInds)
-    scene.add(new T.Mesh(cwGeo,checkWhiteMat))
-    const cbGeo = new T.BufferGeometry()
-    cbGeo.setAttribute('position',new T.Float32BufferAttribute(cbVerts,3))
-    cbGeo.setIndex(cbInds)
-    scene.add(new T.Mesh(cbGeo,checkBlackMat))
-    // Determine the pole side from the ideal dry racing line, then widen the
-    // two staggered starting grid rows so they span almost 3/4 of the road.
-    const p1Center = point(poleS), p1Normal = right(poleS)
-    const rawPole = positionAt(poleS,0).sub(p1Center).dot(p1Normal)
-    const poleSign = rawPole >= 0 ? 1 : -1
-    const poleHalfRoad = roadHalfAt(poleS)
-    const gridSideOffset = poleHalfRoad * .56
-    const poleLane = poleSign * gridSideOffset
-    const oppLane = -poleLane
-    const gHalf = 1.24, gLen = 2.6, gLine = .08
-    for (let slot=0;slot<20;slot++) {
-      const slotS = poleS - slot*8
-      const slotX = slot%2===0 ? poleLane : oppLane
-      // Position front stop bar just ahead of the car's front tyres (z = -1.7 m).
-      const gFront = slotS + 1.85
-      const gBack = gFront - gLen
-      // Thin white front stop bar.
-      addQuad(
-        dashVertices,dashIndices,
-        at(gFront,slotX-gHalf,.015),at(gFront,slotX+gHalf,.015),
-        at(gFront+gLine,slotX+gHalf,.015),at(gFront+gLine,slotX-gHalf,.015),
-      )
-      // Thin white left/right side rails.
-      for (const sx of [-gHalf,gHalf]) {
-        addQuad(
-          dashVertices,dashIndices,
-          at(gBack,slotX+sx-gLine*.5,.015),at(gBack,slotX+sx+gLine*.5,.015),
-          at(gFront+gLine,slotX+sx+gLine*.5,.015),at(gFront+gLine,slotX+sx-gLine*.5,.015),
-        )
-      }
-    }
-  }
-  const poleLaneOffset = (()=>{
-    const p1Center = point(poleS), p1Normal = right(poleS)
-    const rawPole = positionAt(poleS,0).sub(p1Center).dot(p1Normal)
-    const poleSign = rawPole >= 0 ? 1 : -1
-    return poleSign * roadHalfAt(poleS) * .56
-  })()
   // Place crosswalks strictly at real intersections — cityRoad crossings already
   // have paired crosswalks above, so here we frame the urban marker-free street
   // segment transitions (including s=0 between the Castle exit and start/finish
@@ -1282,75 +1540,6 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
   }
   const isCoast = (s:number) => s>=shore.start && s<=shore.end
   for (const side of [-1,1]) {
-    const barrier = (s:number)=>at(s,side*wallDistance(s,side))
-    // Join neighbouring wall sections smoothly with exact pitch along hills
-    // so barriers and catch fences never stair-step or kink jaggedly.
-    for(let i=0;i<segments;i+=2) {
-      if ((i & 63) === 0 && await maybeYield()) { dispose(); return null }
-      const s=i*length/segments
-      const a=barrier(s)
-      const b=barrier(Math.min(i+2,segments)*length/segments)
-      const mid=a.clone().lerp(b,.5)
-      const horiz = Math.hypot(b.x-a.x,b.z-a.z)
-      const slope = Math.atan2(b.y-a.y,horiz)
-      const segLen = a.distanceTo(b)+.02
-      const pose = new T.Object3D()
-      pose.rotation.order = 'YXZ'
-      pose.rotation.y = Math.atan2(b.x-a.x,b.z-a.z)
-      pose.rotation.x = -slope
-      const panel = (mat:T.Material,y:number,h:number,w:number)=>{
-        pose.position.copy(mid).setY(mid.y+y)
-        pose.scale.set(w,h,segLen)
-        pose.updateMatrix()
-        pushInstance(mat,pose.matrix)
-      }
-      const stripeMat = Math.floor(s/24)%2===0 ? paint : blue
-      panel(steel,.91,1.82,.38)
-      panel(base,.18,.36,.52)
-      panel(stripeMat,.96,1.22,.48)
-      panel(mid.z>555 && mid.x>80 ? city.cyan : cap,1.72,.16,.5)
-      // Tall see-through FIA-style catch fence perched on top of the barrier.
-      panel(fenceMeshMat,3.22,2.85,.03)
-      panel(steel,4.64,.07,.08)
-      panel(steel,3.25,.05,.05)
-      if (i%4===0) {
-        pose.rotation.x = 0
-        pose.position.copy(a).setY(a.y+3.2)
-        pose.scale.set(.09,2.9,.09)
-        pose.updateMatrix()
-        pushInstance(steel,pose.matrix)
-      }
-    }
-    for (let i=0;i<segments;i+=3) {
-      const s=i*length/segments
-      if(i%24===0 && !nearSpan(s,crossover.under,16)) {
-        const wall = wallDistance(s,side)
-        block(steel,s,side*wall,5,.22,10,.22)
-        block(lamp,s,side*(wall-.85),10,2,.65,1.4)
-        lighting.add(s,at(s,side*(wall-.85),10),lamp.color)
-        const light = new T.Mesh(beam,glow)
-        light.position.copy(at(s,side*5.1,5))
-        light.rotation.order='YXZ'
-        light.rotation.y=heading(s)
-        light.rotation.z=-side*.72
-        scene.add(light)
-      }
-      const {x} = stations[i].center
-      if (isCoast(s) && side===-1) {
-        // Sailboats moored out in the open bay clear of the shoreline.
-        if (i%72===0 && x>470) {
-          block(paint,s,-67,.65,4,1.3,12)
-          block(steel,s,-67,7,.14,14,.14)
-          const sail = new T.BufferGeometry()
-          sail.setAttribute('position',new T.Float32BufferAttribute([0,2,0,0,2,6,0,14,0,0,2,-1,0,12,-1,0,2,-5],3))
-          const boat = new T.Mesh(sail,new T.MeshBasicMaterial({color:0xfff6de,side:T.DoubleSide}))
-          boat.position.copy(at(s,-67))
-          boat.rotation.y = heading(s)+.3
-          scene.add(boat)
-        }
-      }
-    }
-
     // Trackside buildings with jittered spacing, setback, scale, and angle.
     for (let s = rand()*22; s < length; s += 26 + rand()*34) {
       if (await maybeYield()) { dispose(); return null }
@@ -1696,243 +1885,6 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
     const outHD = inHD + ringW
     return {bp,cosY,sinY,inHW,inHD,outHW,outHD,ringW}
   })
-  for (let bIdx=0;bIdx<ringData.length;bIdx++) {
-    if (await maybeYield()) { dispose(); return null }
-    const {bp,cosY,sinY,inHW,inHD,outHW,ringW} = ringData[bIdx]
-    const barDefs = [
-      {lx:0, lz:inHD+ringW*.5, w:outHW*2, d:ringW},
-      {lx:0, lz:-(inHD+ringW*.5), w:outHW*2, d:ringW},
-      {lx:inHW+ringW*.5, lz:0, w:ringW, d:inHD*2},
-      {lx:-(inHW+ringW*.5), lz:0, w:ringW, d:inHD*2},
-    ]
-    for (const bar of barDefs) {
-      const wx = bp.pos.x + bar.lx*cosY + bar.lz*sinY
-      const wz = bp.pos.z - bar.lx*sinY + bar.lz*cosY
-      const ex = bar.w*.5, ez = bar.d*.5
-      let maxY = bp.pos.y, minY = bp.pos.y
-      for (const sx of [-ex,0,ex]) {
-        for (const sz of [-ez,0,ez]) {
-          const gy = groundHeight(wx+sx*cosY+sz*sinY, wz-sx*sinY+sz*cosY)
-          if (gy>maxY) maxY = gy
-          if (gy<minY) minY = gy
-        }
-      }
-      const topY = maxY + .16
-      const botY = Math.max(topY-5.5, minY-.75)
-      const h = Math.max(.45, topY-botY)
-      const pose = new T.Object3D()
-      pose.position.set(wx, botY+h*.5, wz)
-      pose.rotation.y = bp.yaw
-      pose.scale.set(bar.w, h, bar.d)
-      pose.updateMatrix()
-      pushInstance(plazaMat, pose.matrix)
-      const curbPose = new T.Object3D()
-      curbPose.position.set(wx, botY+(h-.02)*.5, wz)
-      curbPose.rotation.y = bp.yaw
-      curbPose.scale.set(bar.w+.45, Math.max(.35,h-.02), bar.d+.45)
-      curbPose.updateMatrix()
-      pushInstance(plazaCurbMat, curbPose.matrix)
-    }
-
-    const exitRing = (rd:{bp:BuildingPad,cosY:number,sinY:number,outHW:number,outHD:number}, tx:number, tz:number) => {
-      const dx = tx-rd.bp.pos.x, dz = tz-rd.bp.pos.z
-      const lx = dx*rd.cosY - dz*rd.sinY
-      const lz = dx*rd.sinY + dz*rd.cosY
-      const denom = Math.max(Math.abs(lx)/rd.outHW, Math.abs(lz)/rd.outHD)
-      if (denom<.001) return null
-      const t = .96/denom
-      return {
-        x: rd.bp.pos.x + lx*t*rd.cosY + lz*t*rd.sinY,
-        z: rd.bp.pos.z - lx*t*rd.sinY + lz*t*rd.cosY,
-      }
-    }
-    const pathClear = (ax:number,az:number,bx:number,bz:number,ignoreIdx=-1,halfW=1.25) => {
-      const dist = Math.hypot(bx-ax,bz-az)
-      if (dist<1.2) return false
-      const dx = (bx-ax)/dist, dz = (bz-az)/dist
-      const nx = -dz, nz = dx
-      // Dense sampling of both outer edges + center so no walkway corner can
-      // ever cut across a tight corner apex or enter inside the barrier walls.
-      const samples = Math.max(4,Math.ceil(dist/1.5))
-      for (let k=0;k<=samples;k++) {
-        const t = k/samples
-        const cx = ax+(bx-ax)*t, cz = az+(bz-az)*t
-        for (const sideOff of [-halfW,0,halfW]) {
-          const sx = cx+nx*sideOff, sz = cz+nz*sideOff
-          tmpPt.set(sx,0,sz)
-          if (!dry(tmpPt,1.5) || !outsideTrack(sx,sz,.9)) return false
-        }
-        if (k===0 || k===samples) continue
-        tmpPt.set(cx,0,cz)
-        for (let m=0;m<towerSites.length;m++) {
-          const site = towerSites[m]
-          if ((site.p.x-bp.pos.x)**2+(site.p.z-bp.pos.z)**2<1) continue
-          if (ignoreIdx>=0) {
-            const other = ringData[ignoreIdx].bp.pos
-            if ((site.p.x-other.x)**2+(site.p.z-other.z)**2<1) continue
-          }
-          if (site.p.distanceToSquared(tmpPt)<(site.r*.72)**2) return false
-        }
-      }
-      return true
-    }
-
-    // 1) Connect every building ring to the nearest reachable ground-level street road.
-    let bestRoad:{ex:number,ez:number,sx:number,sz:number,dist:number}|null = null
-    for (const rd of cityRoads) {
-      if (rd.isBridge) continue
-      const rx = rd.bx-rd.ax, rz = rd.bz-rd.az
-      const t = T.MathUtils.clamp(((bp.pos.x-rd.ax)*rx+(bp.pos.z-rd.az)*rz)/(rd.len*rd.len),0,1)
-      const rxp = rd.ax+rx*t, rzp = rd.az+rz*t
-      const dCenter = Math.hypot(bp.pos.x-rxp,bp.pos.z-rzp)
-      const edgeDist = dCenter - rd.halfW
-      if (edgeDist < .4 || edgeDist > 125) continue
-      if (bestRoad && edgeDist >= bestRoad.dist) continue
-      const ux = (bp.pos.x-rxp)/dCenter, uz = (bp.pos.z-rzp)/dCenter
-      const ex = rxp + ux*(rd.halfW-.15)
-      const ez = rzp + uz*(rd.halfW-.15)
-      const start = exitRing(ringData[bIdx],ex,ez)
-      if (!start) continue
-      if (!pathClear(start.x,start.z,ex,ez)) continue
-      bestRoad = {ex,ez,sx:start.x,sz:start.z,dist:edgeDist}
-    }
-    if (bestRoad) {
-      addWalkwayRibbon(bestRoad.sx,bestRoad.sz,bestRoad.ex,bestRoad.ez,1.25)
-    }
-
-    // 2) Connect building rings to nearby neighboring buildings so blocks form a network.
-    const candidates:{j:number,dist:number}[] = []
-    for (let j=0;j<ringData.length;j++) {
-      if (j===bIdx) continue
-      const d = bp.pos.distanceTo(ringData[j].bp.pos)
-      if (d<95) candidates.push({j,dist:d})
-    }
-    candidates.sort((a,b)=>a.dist-b.dist)
-    let linked = 0
-    for (const {j} of candidates) {
-      if (linked>=2) break
-      const key = bIdx<j ? `${bIdx}:${j}` : `${j}:${bIdx}`
-      if (linkedPairs.has(key)) { linked++; continue }
-      const other = ringData[j]
-      const start = exitRing(ringData[bIdx],other.bp.pos.x,other.bp.pos.z)
-      const end = exitRing(other,bp.pos.x,bp.pos.z)
-      if (!start || !end) continue
-      if (!pathClear(start.x,start.z,end.x,end.z,j,1.15)) continue
-      linkedPairs.add(key)
-      addWalkwayRibbon(start.x,start.z,end.x,end.z,1.15)
-      linked++
-    }
-
-    // 3) If still isolated near the circuit, connect cleanly to the trackside perimeter wall.
-    if (!bestRoad && !linked) {
-      let nearD2 = 85*85, nearI = -1
-      nearStations(bp.pos.x,bp.pos.z,85,i=>{
-        const c = stations[i].center
-        const d2 = (bp.pos.x-c.x)**2+(bp.pos.z-c.z)**2
-        if (d2<nearD2) { nearD2=d2; nearI=i }
-      })
-      const dist = nearI>=0 ? Math.sqrt(nearD2) : 999
-      if (nearI>=0 && dist>11 && dist<85) {
-        const st = stations[nearI]
-        const sideS = (bp.pos.x-st.center.x)*st.normal.x + (bp.pos.z-st.center.z)*st.normal.z >= 0 ? 1 : -1
-        const wallR = wallDistance(nearI*length/segments,sideS) + 2.15
-        const ex = st.center.x + st.normal.x*sideS*wallR
-        const ez = st.center.z + st.normal.z*sideS*wallR
-        const start = exitRing(ringData[bIdx],ex,ez)
-        if (start && pathClear(start.x,start.z,ex,ez,-1,1.15)) {
-          addWalkwayRibbon(start.x,start.z,ex,ez,1.15)
-        }
-      }
-    }
-  }
-
-  // Place sidewalk trees & spread mixed groves evenly across the entire city map,
-  // avoiding all roads, track, water, concrete rings, and walkways.
-  for (const {pos,kind} of pendingSidewalkTrees) {
-    if (await maybeYield()) { dispose(); return null }
-    if (onBuildingRing(pos,2.2) || onWalkway(pos,2.6)) continue
-    pos.y = groundHeight(pos.x,pos.z)
-    addTree(pos,kind)
-  }
-  for (let gx=-1180;gx<=1420;gx+=68) {
-    for (let gz=-1360;gz<=1400;gz+=68) {
-      if (await maybeYield()) { dispose(); return null }
-      const x = gx + (rand()-.5)*56
-      const z = gz + (rand()-.5)*56
-      const pos = new T.Vector3(x,0,z)
-      if (nearLandmark(pos,7) || !clearPos(pos,19) || !dry(pos,6) || onCityRoad(pos,5.5)) continue
-      if (onBuildingRing(pos,3.5) || onWalkway(pos,3.0)) continue
-      pos.y = groundHeight(x,z)
-      const palmBias = x>80 && z>195
-      addTree(pos,pickTreeKind(palmBias))
-      // Occasional small natural cluster in wide open parks/hills far from the track.
-      if (rand()<.28 && clearPos(pos,55)) {
-        const x2 = x + (rand()-.5)*22
-        const z2 = z + (rand()-.5)*22
-        const p2 = new T.Vector3(x2,0,z2)
-        if (!nearLandmark(p2,7) && clearPos(p2,22) && dry(p2,6) && !onCityRoad(p2,5.5)
-          && !onBuildingRing(p2,3.5) && !onWalkway(p2,3.0)) {
-          p2.y = groundHeight(x2,z2)
-          addTree(p2,pickTreeKind(palmBias))
-        }
-      }
-    }
-  }
-
-  for (const {pos,count} of pendingRoadBushes) {
-    if (onWalkway(pos,2.2) || onBuildingRing(pos,1.2)) continue
-    addBushCluster(pos,count)
-  }
-
-  // Scatter additional bush clusters around trees in low-building parkland areas,
-  // and tint the terrain mesh green where trees gather and buildings are sparse.
-  for (const tp of treeSites) {
-    if (await maybeYield()) { dispose(); return null }
-    if (rand()>.28) continue
-    let nearTowers = 0
-    for (const site of towerSites) {
-      if (site.p.distanceToSquared(tp)<62**2) nearTowers++
-    }
-    if (nearTowers>2) continue
-    const bp = new T.Vector3(tp.x+(rand()-.5)*6, tp.y, tp.z+(rand()-.5)*6)
-    if (!clearPos(bp,12.5) || !dry(bp,3.5) || onCityRoad(bp,2.0) || onWalkway(bp,2.3) || onBuildingRing(bp,1.2)) continue
-    if (!towerSites.every(site=>site.p.distanceToSquared(bp)>(site.r+2.0)**2)) continue
-    addBushCluster(bp,1+Math.floor(rand()*3))
-  }
-  const tColAttr = terrainGeo.attributes.color as T.BufferAttribute
-  for (let i=0;i<tPos.count;i++) {
-    if ((i & 63) === 0 && await maybeYield()) { dispose(); return null }
-    const x = tPos.getX(i), z = tPos.getZ(i)
-    const y = tPos.getY(i)+.045
-    let buildingLoad = 0
-    for (const site of towerSites) {
-      const d2 = (x-site.p.x)**2+(z-site.p.z)**2
-      if (d2<95**2) buildingLoad += Math.exp(-d2/(62*62))
-    }
-    let treeLoad = 0
-    for (let k=0;k<treeSites.length;k+=2) {
-      const tp = treeSites[k]
-      const d2 = (x-tp.x)**2+(z-tp.z)**2
-      if (d2<70**2) treeLoad += Math.exp(-d2/(42*42))
-    }
-    const urban = T.MathUtils.clamp(buildingLoad*.52,0,1)
-    const green = T.MathUtils.clamp(1-urban*.72+treeLoad*.3,0,1)
-    const shade = .86 + .22*T.MathUtils.clamp(y/12,0,1)
-    tColAttr.setXYZ(
-      i,
-      shade*T.MathUtils.lerp(.98,.78,green),
-      shade*T.MathUtils.lerp(.96,1.10,green),
-      shade*T.MathUtils.lerp(1.02,.72,green),
-    )
-  }
-  tColAttr.needsUpdate = true
-  if (walkwayIndices.length) {
-    const wg = new T.BufferGeometry()
-    wg.setAttribute('position',new T.Float32BufferAttribute(walkwayVertices,3))
-    wg.setIndex(walkwayIndices)
-    wg.computeVertexNormals()
-    scene.add(new T.Mesh(wg,walkwayMat))
-  }
   if (vergeIndices.length) {
     const vg = new T.BufferGeometry()
     vg.setAttribute('position',new T.Float32BufferAttribute(vergeVertices,3))
@@ -1957,55 +1909,400 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
     ag.setIndex(amberIndices)
     scene.add(new T.Mesh(ag,streetAmber))
   }
-  const cube = new T.BoxGeometry()
-  for (const [material,{matrices,colors}] of batches) {
-    if (await maybeYield()) { dispose(); return null }
-    const shape = material === roundGlass ? new T.CylinderGeometry(.5,.5,1,24)
-      : material === pine ? new T.ConeGeometry(.55,1,8)
-      : material === cityGlow ? new T.CircleGeometry(.5,16)
-      : material === fenceMeshMat ? new T.PlaneGeometry(1,1)
-      : material === trees || material === palm || material === shrub ? new T.IcosahedronGeometry(.55,1) : cube
-    const instances = new T.InstancedMesh(shape,material,matrices.length)
-    matrices.forEach((matrix,i)=>{
-      if (material === fenceMeshMat) {
-        const pos = new T.Vector3(), quat = new T.Quaternion(), scl = new T.Vector3()
-        matrix.decompose(pos,quat,scl)
-        // PlaneGeometry faces Z; rotate 90° around Y so it spans along the barrier tangent.
-        quat.multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(0,1,0),Math.PI/2))
-        matrix.compose(pos,quat,new T.Vector3(scl.z,scl.y,1))
+  // Share placement and collision data between both passes. Only create
+  // nearby paths, foliage, terrain shading and GPU instances before the lights.
+  for (const local of [true,false]) {
+    for (let bIdx=0;bIdx<ringData.length;bIdx++) {
+      if (await maybeYield()) { dispose(); return null }
+      const {bp,cosY,sinY,inHW,inHD,outHW,ringW} = ringData[bIdx]
+      if (nearGrid(bp.pos.x,bp.pos.z)!==local) continue
+      const barDefs = [
+        {lx:0, lz:inHD+ringW*.5, w:outHW*2, d:ringW},
+        {lx:0, lz:-(inHD+ringW*.5), w:outHW*2, d:ringW},
+        {lx:inHW+ringW*.5, lz:0, w:ringW, d:inHD*2},
+        {lx:-(inHW+ringW*.5), lz:0, w:ringW, d:inHD*2},
+      ]
+      for (const bar of barDefs) {
+        const wx = bp.pos.x + bar.lx*cosY + bar.lz*sinY
+        const wz = bp.pos.z - bar.lx*sinY + bar.lz*cosY
+        const ex = bar.w*.5, ez = bar.d*.5
+        let maxY = bp.pos.y, minY = bp.pos.y
+        for (const sx of [-ex,0,ex]) {
+          for (const sz of [-ez,0,ez]) {
+            const gy = groundHeight(wx+sx*cosY+sz*sinY, wz-sx*sinY+sz*cosY)
+            if (gy>maxY) maxY = gy
+            if (gy<minY) minY = gy
+          }
+        }
+        const topY = maxY + .16
+        const botY = Math.max(topY-5.5, minY-.75)
+        const h = Math.max(.45, topY-botY)
+        const pose = new T.Object3D()
+        pose.position.set(wx, botY+h*.5, wz)
+        pose.rotation.y = bp.yaw
+        pose.scale.set(bar.w, h, bar.d)
+        pose.updateMatrix()
+        pushInstance(plazaMat, pose.matrix)
+        const curbPose = new T.Object3D()
+        curbPose.position.set(wx, botY+(h-.02)*.5, wz)
+        curbPose.rotation.y = bp.yaw
+        curbPose.scale.set(bar.w+.45, Math.max(.35,h-.02), bar.d+.45)
+        curbPose.updateMatrix()
+        pushInstance(plazaCurbMat, curbPose.matrix)
       }
-      instances.setMatrixAt(i,matrix)
-      if (colors?.[i]) instances.setColorAt(i,colors[i])
-    })
-    if (colors?.length) instances.instanceColor!.needsUpdate = true
-    if (material === fenceMeshMat) instances.renderOrder = 2
-    scene.add(instances)
+
+      const exitRing = (rd:{bp:BuildingPad,cosY:number,sinY:number,outHW:number,outHD:number}, tx:number, tz:number) => {
+        const dx = tx-rd.bp.pos.x, dz = tz-rd.bp.pos.z
+        const lx = dx*rd.cosY - dz*rd.sinY
+        const lz = dx*rd.sinY + dz*rd.cosY
+        const denom = Math.max(Math.abs(lx)/rd.outHW, Math.abs(lz)/rd.outHD)
+        if (denom<.001) return null
+        const t = .96/denom
+        return {
+          x: rd.bp.pos.x + lx*t*rd.cosY + lz*t*rd.sinY,
+          z: rd.bp.pos.z - lx*t*rd.sinY + lz*t*rd.cosY,
+        }
+      }
+      const pathClear = (ax:number,az:number,bx:number,bz:number,ignoreIdx=-1,halfW=1.25) => {
+        const dist = Math.hypot(bx-ax,bz-az)
+        if (dist<1.2) return false
+        const dx = (bx-ax)/dist, dz = (bz-az)/dist
+        const nx = -dz, nz = dx
+        // Dense sampling of both outer edges + center so no walkway corner can
+        // ever cut across a tight corner apex or enter inside the barrier walls.
+        const samples = Math.max(4,Math.ceil(dist/1.5))
+        for (let k=0;k<=samples;k++) {
+          const t = k/samples
+          const cx = ax+(bx-ax)*t, cz = az+(bz-az)*t
+          for (const sideOff of [-halfW,0,halfW]) {
+            const sx = cx+nx*sideOff, sz = cz+nz*sideOff
+            tmpPt.set(sx,0,sz)
+            if (!dry(tmpPt,1.5) || !outsideTrack(sx,sz,.9)) return false
+          }
+          if (k===0 || k===samples) continue
+          tmpPt.set(cx,0,cz)
+          for (let m=0;m<towerSites.length;m++) {
+            const site = towerSites[m]
+            if ((site.p.x-bp.pos.x)**2+(site.p.z-bp.pos.z)**2<1) continue
+            if (ignoreIdx>=0) {
+              const other = ringData[ignoreIdx].bp.pos
+              if ((site.p.x-other.x)**2+(site.p.z-other.z)**2<1) continue
+            }
+            if (site.p.distanceToSquared(tmpPt)<(site.r*.72)**2) return false
+          }
+        }
+        return true
+      }
+
+      // 1) Connect every building ring to the nearest reachable ground-level street road.
+      let bestRoad:{ex:number,ez:number,sx:number,sz:number,dist:number}|null = null
+      for (const rd of cityRoads) {
+        if (rd.isBridge) continue
+        const rx = rd.bx-rd.ax, rz = rd.bz-rd.az
+        const t = T.MathUtils.clamp(((bp.pos.x-rd.ax)*rx+(bp.pos.z-rd.az)*rz)/(rd.len*rd.len),0,1)
+        const rxp = rd.ax+rx*t, rzp = rd.az+rz*t
+        const dCenter = Math.hypot(bp.pos.x-rxp,bp.pos.z-rzp)
+        const edgeDist = dCenter - rd.halfW
+        if (edgeDist < .4 || edgeDist > 125) continue
+        if (bestRoad && edgeDist >= bestRoad.dist) continue
+        const ux = (bp.pos.x-rxp)/dCenter, uz = (bp.pos.z-rzp)/dCenter
+        const ex = rxp + ux*(rd.halfW-.15)
+        const ez = rzp + uz*(rd.halfW-.15)
+        const start = exitRing(ringData[bIdx],ex,ez)
+        if (!start) continue
+        if (!pathClear(start.x,start.z,ex,ez)) continue
+        bestRoad = {ex,ez,sx:start.x,sz:start.z,dist:edgeDist}
+      }
+      if (bestRoad) {
+        addWalkwayRibbon(bestRoad.sx,bestRoad.sz,bestRoad.ex,bestRoad.ez,1.25)
+      }
+
+      // 2) Connect building rings to nearby neighboring buildings so blocks form a network.
+      const candidates:{j:number,dist:number}[] = []
+      for (let j=0;j<ringData.length;j++) {
+        if (j===bIdx) continue
+        const d = bp.pos.distanceTo(ringData[j].bp.pos)
+        if (d<95) candidates.push({j,dist:d})
+      }
+      candidates.sort((a,b)=>a.dist-b.dist)
+      let linked = 0
+      for (const {j} of candidates) {
+        if (linked>=2) break
+        const key = bIdx<j ? `${bIdx}:${j}` : `${j}:${bIdx}`
+        if (linkedPairs.has(key)) { linked++; continue }
+        const other = ringData[j]
+        const start = exitRing(ringData[bIdx],other.bp.pos.x,other.bp.pos.z)
+        const end = exitRing(other,bp.pos.x,bp.pos.z)
+        if (!start || !end) continue
+        if (!pathClear(start.x,start.z,end.x,end.z,j,1.15)) continue
+        linkedPairs.add(key)
+        addWalkwayRibbon(start.x,start.z,end.x,end.z,1.15)
+        linked++
+      }
+
+      // 3) If still isolated near the circuit, connect cleanly to the trackside perimeter wall.
+      if (!bestRoad && !linked) {
+        let nearD2 = 85*85, nearI = -1
+        nearStations(bp.pos.x,bp.pos.z,85,i=>{
+          const c = stations[i].center
+          const d2 = (bp.pos.x-c.x)**2+(bp.pos.z-c.z)**2
+          if (d2<nearD2) { nearD2=d2; nearI=i }
+        })
+        const dist = nearI>=0 ? Math.sqrt(nearD2) : 999
+        if (nearI>=0 && dist>11 && dist<85) {
+          const st = stations[nearI]
+          const sideS = (bp.pos.x-st.center.x)*st.normal.x + (bp.pos.z-st.center.z)*st.normal.z >= 0 ? 1 : -1
+          const wallR = wallDistance(nearI*length/segments,sideS) + 2.15
+          const ex = st.center.x + st.normal.x*sideS*wallR
+          const ez = st.center.z + st.normal.z*sideS*wallR
+          const start = exitRing(ringData[bIdx],ex,ez)
+          if (start && pathClear(start.x,start.z,ex,ez,-1,1.15)) {
+            addWalkwayRibbon(start.x,start.z,ex,ez,1.15)
+          }
+        }
+      }
+    }
+
+    // Place sidewalk trees & spread mixed groves evenly across the entire city map,
+    // avoiding all roads, track, water, concrete rings, and walkways.
+    for (const {pos,kind} of pendingSidewalkTrees) {
+      if (await maybeYield()) { dispose(); return null }
+      if (nearGrid(pos.x,pos.z)!==local) continue
+      if (onBuildingRing(pos,2.2) || onWalkway(pos,2.6)) continue
+      pos.y = groundHeight(pos.x,pos.z)
+      addTree(pos,kind)
+    }
+    for (let gx=-1180;gx<=1420;gx+=68) {
+      for (let gz=-1360;gz<=1400;gz+=68) {
+        if (nearGrid(gx,gz)!==local) continue
+        if (await maybeYield()) { dispose(); return null }
+        const x = gx + (rand()-.5)*56
+        const z = gz + (rand()-.5)*56
+        const pos = new T.Vector3(x,0,z)
+        if (nearLandmark(pos,7) || !clearPos(pos,19) || !dry(pos,6) || onCityRoad(pos,5.5)) continue
+        if (onBuildingRing(pos,3.5) || onWalkway(pos,3.0)) continue
+        pos.y = groundHeight(x,z)
+        const palmBias = x>80 && z>195
+        addTree(pos,pickTreeKind(palmBias))
+        // Occasional small natural cluster in wide open parks/hills far from the track.
+        if (rand()<.28 && clearPos(pos,55)) {
+          const x2 = x + (rand()-.5)*22
+          const z2 = z + (rand()-.5)*22
+          const p2 = new T.Vector3(x2,0,z2)
+          if (!nearLandmark(p2,7) && clearPos(p2,22) && dry(p2,6) && !onCityRoad(p2,5.5)
+            && !onBuildingRing(p2,3.5) && !onWalkway(p2,3.0)) {
+            p2.y = groundHeight(x2,z2)
+            addTree(p2,pickTreeKind(palmBias))
+          }
+        }
+      }
+    }
+
+    for (const {pos,count} of pendingRoadBushes) {
+      if (nearGrid(pos.x,pos.z)!==local) continue
+      if (onWalkway(pos,2.2) || onBuildingRing(pos,1.2)) continue
+      addBushCluster(pos,count)
+    }
+
+    // Scatter additional bush clusters around trees in low-building parkland areas,
+    // and tint the terrain mesh green where trees gather and buildings are sparse.
+    for (const tp of treeSites) {
+      if (await maybeYield()) { dispose(); return null }
+      if (nearGrid(tp.x,tp.z)!==local) continue
+      if (rand()>.28) continue
+      let nearTowers = 0
+      for (const site of towerSites) {
+        if (site.p.distanceToSquared(tp)<62**2) nearTowers++
+      }
+      if (nearTowers>2) continue
+      const bp = new T.Vector3(tp.x+(rand()-.5)*6, tp.y, tp.z+(rand()-.5)*6)
+      if (!clearPos(bp,12.5) || !dry(bp,3.5) || onCityRoad(bp,2.0) || onWalkway(bp,2.3) || onBuildingRing(bp,1.2)) continue
+      if (!towerSites.every(site=>site.p.distanceToSquared(bp)>(site.r+2.0)**2)) continue
+      addBushCluster(bp,1+Math.floor(rand()*3))
+    }
+    const tColAttr = terrainGeo.attributes.color as T.BufferAttribute
+    for (let i=0;i<tPos.count;i++) {
+      if ((i & 63) === 0 && await maybeYield()) { dispose(); return null }
+      const x = tPos.getX(i), z = tPos.getZ(i)
+      if (nearGrid(x,z)!==local) continue
+      const y = tPos.getY(i)+.045
+      let buildingLoad = 0
+      for (const site of towerSites) {
+        const d2 = (x-site.p.x)**2+(z-site.p.z)**2
+        if (d2<95**2) buildingLoad += Math.exp(-d2/(62*62))
+      }
+      let treeLoad = 0
+      for (let k=0;k<treeSites.length;k+=2) {
+        const tp = treeSites[k]
+        const d2 = (x-tp.x)**2+(z-tp.z)**2
+        if (d2<70**2) treeLoad += Math.exp(-d2/(42*42))
+      }
+      const urban = T.MathUtils.clamp(buildingLoad*.52,0,1)
+      const green = T.MathUtils.clamp(1-urban*.72+treeLoad*.3,0,1)
+      const shade = .86 + .22*T.MathUtils.clamp(y/12,0,1)
+      tColAttr.setXYZ(
+        i,
+        shade*T.MathUtils.lerp(.98,.78,green),
+        shade*T.MathUtils.lerp(.96,1.10,green),
+        shade*T.MathUtils.lerp(1.02,.72,green),
+      )
+    }
+    tColAttr.needsUpdate = true
+    if (walkwayIndices.length) {
+      const wg = new T.BufferGeometry()
+      wg.setAttribute('position',new T.Float32BufferAttribute(walkwayVertices,3))
+      wg.setIndex(walkwayIndices)
+      wg.computeVertexNormals()
+      scene.add(new T.Mesh(wg,walkwayMat))
+      walkwayVertices.length = walkwayIndices.length = 0
+    }
+    if (!local) break
+    if (!await flushBatches(localBatches)) { dispose(); return null }
+    gridRendered = true
+    await compileAsync()
+    if (isDisposed()) { dispose(); return null }
+    draw(0,initialPhase,0,0,0)
+    onGridReady()
+    await yieldSlice()
+    if (isDisposed()) { dispose(); return null }
+    strip(-8.15,8.15,asphalt,0,gridEnd,segments)
+    scene.add(makeKerbs(paint,blue))
+    strip(-shore.outer,-shore.inner,city.water,-.006,Math.ceil(shore.start*segments/length)-1,Math.floor(shore.end*segments/length),true)
+    for (const side of [-1,1]) {
+      for (let i=gridEnd;i<segments;i+=2) {
+        if ((i & 63) === 0 && await maybeYield()) { dispose(); return null }
+        buildBarrier(i,side)
+      }
+      for (let i=0;i<segments;i+=3) {
+        const s=i*length/segments
+        if (i>=gridEnd && i%24===0) buildLamp(i,side)
+        const {x} = stations[i].center
+        if (isCoast(s) && side===-1) {
+          // Sailboats moored out in the open bay clear of the shoreline.
+          if (i%72===0 && x>470) {
+            block(paint,s,-67,.65,4,1.3,12)
+            block(steel,s,-67,7,.14,14,.14)
+            const sail = new T.BufferGeometry()
+            sail.setAttribute('position',new T.Float32BufferAttribute([0,2,0,0,2,6,0,14,0,0,2,-1,0,12,-1,0,2,-5],3))
+            const boat = new T.Mesh(sail,new T.MeshBasicMaterial({color:0xfff6de,side:T.DoubleSide}))
+            boat.position.copy(at(s,-67))
+            boat.rotation.y = heading(s)+.3
+            scene.add(boat)
+          }
+        }
+      }
+
+    }
+  }
+  // Braking meter boards (200 / 150 / 100 / 50 m) cantilevered over the outside
+  // edge of the track, above the catch fence and well below the 10 m floodlights.
+  // The 100 m board uses a distinct bright blue background.
+  const boardTextures = new Map<number,T.CanvasTexture>()
+  const boardMats = new Map<number,T.MeshBasicMaterial>()
+  const boardGeo = new T.BoxGeometry(2.05,1.02,.10)
+  const gantryPostGeo = new T.BoxGeometry(.15,6.15,.15)
+  const gantryArmGeo = new T.BoxGeometry(1,.14,.14)
+  const boardHangerGeo = new T.BoxGeometry(.08,.36,.08)
+  for (const {station,metres,side} of brakingBoards) {
+    let mat = boardMats.get(metres)
+    if (!mat) {
+      const c = document.createElement('canvas')
+      c.width = 256
+      c.height = 140
+      const ctx = c.getContext('2d')!
+      const is100 = metres === 100
+      ctx.fillStyle = is100 ? '#1868f2' : '#091529'
+      ctx.fillRect(0,0,c.width,c.height)
+      ctx.strokeStyle = '#ffffff'
+      ctx.lineWidth = is100 ? 12 : 10
+      ctx.strokeRect(7,7,c.width-14,c.height-14)
+      if (!is100) {
+        ctx.fillStyle = '#1f64d8'
+        ctx.fillRect(12,12,c.width-24,18)
+      }
+      ctx.fillStyle = '#ffffff'
+      ctx.font = '900 88px Arial, Helvetica, sans-serif'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(String(metres),c.width/2,c.height/2+(is100?4:11))
+      const tex = new T.CanvasTexture(c)
+      tex.colorSpace = T.SRGBColorSpace
+      tex.anisotropy = Math.min(8,renderer.capabilities.getMaxAnisotropy())
+      boardTextures.set(metres,tex)
+      mat = new T.MeshBasicMaterial({map:tex})
+      boardMats.set(metres,mat)
+    }
+    const wall = wallDistance(station,side)
+    const postX = side*(wall+.34)
+    const boardX = side*(wall-1.35)
+    const armLen = Math.abs(postX-boardX)+1.45
+    const signGroup = new T.Group()
+    signGroup.position.copy(at(station,0,0))
+    signGroup.rotation.y = heading(station)
+    // Vertical post anchored outside the barrier; cantilever reaches inward over the side of the track.
+    const post = new T.Mesh(gantryPostGeo,steel)
+    post.position.set(postX,3.05,0)
+    signGroup.add(post)
+    const arm = new T.Mesh(gantryArmGeo,steel)
+    arm.scale.x = armLen
+    arm.position.set((postX+boardX)*.5,6.05,0)
+    signGroup.add(arm)
+    // Hang the meter board above the 4.64 m catch fence and well below the 10 m track lights.
+    const panel = new T.Mesh(boardGeo,[steel,steel,steel,steel,mat,steel])
+    panel.position.set(boardX,5.42,.04)
+    signGroup.add(panel)
+    for (const hx of [-.65,.65]) {
+      const hanger = new T.Mesh(boardHangerGeo,steel)
+      hanger.position.set(boardX+hx,5.88,0)
+      signGroup.add(hanger)
+    }
+    scene.add(signGroup)
   }
 
-  const day = new T.Color(0xc7e7ff), dusk = new T.Color(0xffac81), night = new T.Color(0x23345e)
-  const darkGrass = new T.Color(0x0d261e)
-  const darkRoad = new T.Color(0x263147)
-  const darkStreet = new T.Color(0x263147)
-  const lit = new T.Color(0xf4ffff)
-  const dimCityLit = new T.Color(0x8e7c5d)
-  // Start cleanly from a standing start centered in the widened P1 pole box
-  // and blend smoothly onto the ideal dry racing line over the launch straight.
-  let distance = poleS
-  let launchSpeed = 0
-  let launching = true
-  let gridBlend = 1
-  const follow = createDrone(camera,distance)
-  car.rotation.order = 'YXZ'
-  function draw(dt:number,phase:number,rain:number,lineWater:number,standingWater:number) {
+  if (!await flushBatches(distantBatches)) { dispose(); return null }
+
+  function draw(dt:number,phase:number,rain:number,lineWater:number,standingWater:number,input?:DriveInput,elapsed=dt,weatherDt=dt,resetToken=0) {
+    if (!!input !== !!driver || input?.reset || resetToken!==lastResetToken) {
+      lastResetToken = resetToken
+      distance = poleS
+      launchSpeed = 0
+      launching = true
+      gridBlend = 1
+      driver = input ? new Driver(poleS,poleLaneOffset,barriers) : undefined
+      aero = new ActiveAero()
+      stoppedTime = 0
+      reported = false
+      chaseScale = 1
+      dnfItems = []
+      dnfAnim = 0
+      lap = 1
+      lapTime = lastLap = elapsed = 0
+      progress = poleS
+      resetSuspension()
+      damage.reset()
+      weather.resetParticles()
+      follow = createDrone(camera,distance)
+      dt = 0
+    }
     // As standing water lingers off-line after the groove dries, the car
     // continues easing back onto the full dry line and pushing harder.
     const carWet = T.MathUtils.lerp(lineWater,standingWater,.4)
     // Standing start launch: accelerate briskly off the line until matching race pace.
     const targetSpeed = speedAt(distance,carWet)
+    const previous = distance
     let speed:number
-    if (launching) {
+    if (driver && input) {
+      if (input.brake) driver.straightMode = false
+      driver.step(input,dt,carWet)
+      distance = driver.station
+      speed = driver.speed
+    } else if (launching) {
       if (dt>0) {
-        const accel = T.MathUtils.lerp(18.5, 10.5, T.MathUtils.clamp(launchSpeed/70,0,1)) * (1-.28*carWet)
+        // Match the calibrated F1 dry launch curve (wet scales traction grip).
+        const grip = 1-.28*carWet
+        const launchCap = Math.min(15.0,9.4+.004*launchSpeed*launchSpeed)*grip
+        const powerThrust = 790/Math.max(launchSpeed,10)
+        const accel = Math.max(0,Math.min(launchCap,powerThrust)-(.55+.00088*launchSpeed*launchSpeed))
         launchSpeed += accel*dt
         if (launchSpeed >= targetSpeed) { launchSpeed = targetSpeed; launching = false }
       }
@@ -2014,28 +2311,120 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
       // Midpoint speed keeps braking distances consistent across frame rates.
       speed = speedAt(advance(distance,targetSpeed*dt/2,carWet),carWet)
     }
-    if (dt>0) distance = advance(distance,speed*dt,carWet)
-    const target = positionAt(distance,carWet)
-    if (gridBlend>0) {
+    if (!driver && dt>0) distance = advance(distance,speed*dt,carWet)
+    // Count wall time from lights out, even when waiting at the grid. Track
+    // signed progress so reversing over the stripe cannot award another lap.
+    const delta = distance-previous
+    const travel = delta-length*Math.round(delta/length)
+    progress += travel
+    if (!driver?.retired) lapTime += elapsed
+    const finish = startLineS+lap*length
+    if (!driver?.retired && travel>0 && progress>=finish) {
+      const remainder = elapsed*(progress-finish)/travel
+      lastLap = lapTime-remainder
+      lapTime = remainder
+      lap++
+    }
+    const target = driver ? point(distance).setX(driver.position.x).setZ(driver.position.y) : positionAt(distance,carWet)
+    if (!driver && gridBlend>0) {
       const rawMoved = (distance-poleS+length)%length
       const moved = rawMoved > length*.5 ? 0 : rawMoved
       gridBlend = moved>120 ? 0 : 1 - T.MathUtils.smootherstep(moved,0,120)
       const gridPos = at(distance,poleLaneOffset,0)
       target.lerp(gridPos,gridBlend)
     }
-    const direction = carHeading(distance,carWet)
     car.position.copy(target)
     const trackYaw = heading(distance)
+    const yaw = driver ? -driver.yaw : trackYaw
+    const direction = driver ? new T.Vector3(-Math.sin(yaw),0,-Math.cos(yaw)) : carHeading(distance,carWet)
     const lineYaw = Math.atan2(-direction.x,-direction.z)
-    car.rotation.y = gridBlend>0 ? T.MathUtils.lerp(lineYaw,trackYaw,gridBlend) : lineYaw
+    car.rotation.y = driver ? yaw : T.MathUtils.lerp(lineYaw,trackYaw,gridBlend)
     car.rotation.x = pitchAt(distance)
-    const impact = updateSuspension(distance,speed*dt,dt,carWet)
+    const steering = driver ? driver.wheelAngle
+      : -Math.atan(3.4*carHeading(distance-2,carWet).cross(carHeading(distance+2,carWet)).y/4)
+    const impact = updateSuspension(distance,(driver?.rollingSpeed ?? speed)*dt,dt,carWet,steering,driver && {target,direction,speed})
+    const debrisDt = reported ? Math.min(elapsed,.05) : dt
+    damage.update(debrisDt,target,driver?.contacts,driver?.retired ? speed : undefined,driver?.damage ?? 0)
 
-    follow(distance,dt,carWet)
-    const pixels=canvas.clientHeight*Math.min(window.devicePixelRatio,2)/(2*Math.tan(camera.fov*Math.PI/360))
-    const flash=weather.update(dt,rain,lineWater,standingWater,carWet,phase,distance,speed,impact,target,direction,camera,pixels)
+    const width = canvas.clientWidth
+    const height = canvas.clientHeight
+    if (!width || !height) return
+
+    let triggeredDnf:DamageItem[] | undefined
+    if (driver && !reported) {
+      stoppedTime = driver.stopped ? stoppedTime+dt : 0
+      if (stoppedTime>=.45) {
+        reported = true
+        dnfItems = damage.items()
+        triggeredDnf = dnfItems
+        dnfAnim = 0
+        dnfStartPos.copy(camera.position)
+        dnfStartLook.copy(camLook)
+        dnfStartFov = camera.fov
+        planDnfCamera(distance,target,yaw,dnfItems,width,height)
+      }
+    }
+
+    // Keep the wings visible on portrait displays; zoom smoothly on DNF.
+    const driveFov = driver ? T.MathUtils.clamp(2*Math.atan(.33*height/width)*180/Math.PI,40,100) : 40
+    if (driver && reported) {
+      // Smooth glide from the chase camera to the zoomed DNF angle, wall-clamped every frame.
+      dnfAnim = Math.min(1,dnfAnim+Math.min(elapsed,.05)/dnfDuration)
+      const k = 1-(1-dnfAnim)**3
+      const fov = T.MathUtils.lerp(dnfStartFov,dnfEndFov,k)
+      if (camera.aspect !== width / height || Math.abs(camera.fov - fov) > .01) {
+        camera.fov = fov
+        camera.aspect = width / height
+        camera.updateProjectionMatrix()
+      }
+      const rawX = T.MathUtils.lerp(dnfStartPos.x,dnfEndPos.x,k)
+      const rawY = T.MathUtils.lerp(dnfStartPos.y,dnfEndPos.y,k)
+      const rawZ = T.MathUtils.lerp(dnfStartPos.z,dnfEndPos.z,k)
+      carPivot2.set(target.x,target.z)
+      camDesired2.set(rawX,rawZ)
+      const clipped = barriers.clipCamera(distance,carPivot2,camDesired2,.45)
+      const lift = (1-clipped.t)*1.4
+      camera.position.set(clipped.point.x,Math.max(target.y+1.15,rawY+lift),clipped.point.y)
+      camLook.lerpVectors(dnfStartLook,dnfEndLook,k)
+      camera.lookAt(camLook)
+    } else {
+      if (camera.aspect !== width / height || camera.fov !== driveFov) {
+        camera.fov = driveFov
+        camera.aspect = width / height
+        camera.updateProjectionMatrix()
+      }
+      if (driver) {
+        // Horizontal chase boom follows car yaw without pitching into asphalt.
+        const sinY = Math.sin(yaw), cosY = Math.cos(yaw)
+        const boomDist = 8.6
+        const desiredX = target.x + sinY*boomDist
+        const desiredZ = target.z + cosY*boomDist
+        carPivot2.set(target.x,target.z)
+        camDesired2.set(desiredX,desiredZ)
+        const clipped = barriers.clipCamera(distance,carPivot2,camDesired2,.6)
+        // Pull in immediately to avoid clipping walls; ease back out smoothly once clear.
+        if (clipped.t < chaseScale) {
+          chaseScale = clipped.t
+        } else if (dt>0) {
+          chaseScale = T.MathUtils.lerp(chaseScale,clipped.t,1-Math.exp(-dt*5))
+        }
+        const useT = Math.min(clipped.t,chaseScale)
+        const camX = target.x + (desiredX-target.x)*useT
+        const camZ = target.z + (desiredZ-target.z)*useT
+        const camY = target.y + 3.25 + (1-useT)*2.15
+        camera.position.set(camX,camY,camZ)
+        const lookAhead = 2.0*(.45+.55*useT)
+        camLook.set(target.x-sinY*lookAhead,target.y+.85,target.z-cosY*lookAhead)
+        camera.lookAt(camLook)
+      } else follow(distance,dt,carWet)
+    }
+    const pixels=height*Math.min(window.devicePixelRatio,2)/(2*Math.tan(camera.fov*Math.PI/360))
+    const flash=weather.update(dt,rain,lineWater,standingWater,carWet,phase,distance,speed,impact,target,direction,camera,pixels,driver?.impact,weatherDt)
     setWeather(lineWater,flash)
-    setAero(straightAero(distance,carWet),dt)
+    const braking = input ? input.brake>0 : !launching && speedAt(distance+3,carWet)<speedAt(distance,carWet)-.05
+    const straight = aero.update(distance,braking,travel>=0)
+    if (driver) driver.straightMode = straight
+    setAero(straight ? 1 : 0,dt)
     const twilight = Math.min(1,phase*3,(1-phase)*3)
     fog.color.copy(day).lerp(night,phase).lerp(dusk,twilight)
     fog.far=330-165*rain
@@ -2071,18 +2460,22 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
     sun.intensity=(2.2-phase*.9)*(1-.48*rain)
     ambient.intensity=1.85-phase*.45
     // Resizing clears WebGL. Only change the buffer immediately before painting it.
-    const width = canvas.clientWidth
-    const height = canvas.clientHeight
-    if (!width || !height) return
     const ratio = Math.min(window.devicePixelRatio, 2)
-    if (camera.aspect !== width / height) {
-      camera.aspect = width / height
-      camera.updateProjectionMatrix()
-    }
     if (canvas.width !== Math.floor(width * ratio) || canvas.height !== Math.floor(height * ratio)) {
       renderer.setDrawingBufferSize(width, height, ratio)
     }
     renderer.render(scene,camera)
+    const markers = reported ? projectMarkers(dnfItems,width,height) : undefined
+    const animating = reported && (dnfAnim<1 || damage.hasMovingDebris())
+    return {
+      speed,
+      rollingSpeed:driver?.rollingSpeed ?? speed,
+      damage:driver?.damage ?? 0,
+      lap,lapTime,lastLap,
+      dnf:triggeredDnf,
+      markers,
+      animating,
+    }
   }
   function dispose() {
     const resources = new Set<T.BufferGeometry|T.Material>()
@@ -2095,6 +2488,7 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
       }
     })
     resources.forEach(resource=>resource.dispose())
+    boardTextures.forEach(tex=>tex.dispose())
     fenceTex.dispose()
     renderer.dispose()
   }

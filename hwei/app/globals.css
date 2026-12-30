@@ -69,7 +69,15 @@ header, header a, nav { display: flex; align-items: center }
 header { flex-wrap: wrap; gap: clamp(.5rem, 3cqw, 1.75rem); font-size: clamp(.8125rem, 3.7cqw, 1em) }
 header a:last-of-type { margin-left: auto }
 header a { font-weight: 550; gap: 5px }
-header a span { font: 19px Arial }
+.ext-arrow {
+  width: .82em;
+  height: .82em;
+  display: inline-block;
+  vertical-align: -.08em;
+  flex-shrink: 0;
+  margin-left: .22em;
+}
+header a .ext-arrow { width: .92em; height: .92em; margin-left: 0; vertical-align: 0 }
 header button { display: grid; place-items: center; width: 34px; height: 38px }
 header button svg { width: 22px }
 .hero { margin: clamp(.75rem, 3dvh, 2.5rem) 0 clamp(.4rem, 2dvh, 2rem) }

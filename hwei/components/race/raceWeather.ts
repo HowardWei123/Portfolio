@@ -1,3 +1,4 @@
+import type { Contact } from './driver'
 import * as T from 'three'
 import {positionAt,straightWeight,sweeperLoad} from './raceRoute'
 
@@ -102,11 +103,12 @@ export function createWeather(scene:T.Scene) {
   const previous=new T.Vector3()
   const reflectors=Array.from({length:6},()=>new T.Vector4(0,0,0,0))
   const tailLight=new T.Vector4()
-  let time=0, volume=0, mist=0, burst=0, cooldown=0, sparkRate=0, embers=0
+  let time=0, rainTime=0, volume=0, mist=0, burst=0, cooldown=0, sparkRate=0, embers=0
   function update(dt:number,rainfall:number,lineWater:number,standingWater:number,carWet:number,
     phase:number,station:number,speed:number,impact:number,
-    car:T.Vector3,forward:T.Vector3,camera:T.PerspectiveCamera,pixels:number) {
+    car:T.Vector3,forward:T.Vector3,camera:T.PerspectiveCamera,pixels:number,contact?:Contact,rainDt=dt) {
     time+=dt
+    rainTime+=rainDt
     across.set(-forward.z,0,forward.x)
     const flash=lineWater*T.MathUtils.smoothstep(Math.cos(time*10),.12,.68)
     tailLight.set(car.x-2.2*forward.x,car.y+.32,car.z-2.2*forward.z,flash)
@@ -116,9 +118,9 @@ export function createWeather(scene:T.Scene) {
     if(rain.visible) {
       const {x,y,z}=camera.position
       seeds.forEach((seed,i)=>{
-        const px=x+T.MathUtils.euclideanModulo(seed.x+time*1.5-x,40)-20
+        const px=x+T.MathUtils.euclideanModulo(seed.x+rainTime*1.5-x,40)-20
         const pz=z+T.MathUtils.euclideanModulo(seed.z-z,40)-20
-        const py=y-4+T.MathUtils.euclideanModulo(seed.y-time*12,13)
+        const py=y-4+T.MathUtils.euclideanModulo(seed.y-rainTime*12,13)
         lines.setXYZ(2*i,px,py,pz)
         lines.setXYZ(2*i+1,px+.023,py-.18,pz)
       })
@@ -143,7 +145,7 @@ export function createWeather(scene:T.Scene) {
     const wetAvg = (wetLeft+wetRight)/2
     const wetTotal = wetLeft+wetRight
     volume=T.MathUtils.damp(volume,wet*T.MathUtils.clamp(speed/80,0,1),4,dt)
-    mist+=dt*(140*wetAvg+960*volume**1.5*(wetAvg/Math.max(wet,.001)))
+    if (speed>0) mist+=dt*(140*wetAvg+960*volume**1.5*(wetAvg/Math.max(wet,.001)))
     const count=Math.floor(mist)
     mist-=count
     for(let i=0;i<count;i++) {
@@ -201,6 +203,20 @@ export function createWeather(scene:T.Scene) {
         item.opacity=.85
       }
     }
+    if (contact) {
+      const count = Math.min(64,Math.ceil(contact.severity*2+speed*.2))
+      for (let i=0;i<count;i++) {
+        const item = sparks.spawn()
+        item.p.set(contact.position.x,car.y+.24,contact.position.y)
+        item.ground = car.y
+        item.v.copy(forward).multiplyScalar(speed*Math.random()*.5)
+        item.v.addScaledVector(across,Math.random()*9-4.5)
+        item.v.y = 1+Math.random()*5
+        item.life = .14+Math.random()*.35
+        item.radius = .1
+        item.opacity = 1
+      }
+    }
     sparks.update(dt,pixels,phase)
     let n=0
     for(const {p,v,age,life,ground} of sparks.particles) {
@@ -218,5 +234,9 @@ export function createWeather(scene:T.Scene) {
     trails.visible=n>0
     return flash
   }
-  return {update,reflectors,tailLight}
+  function resetParticles() {
+    volume=mist=burst=cooldown=embers=0
+    for (const pool of [sparks,spray]) for (const p of pool.particles) p.age=p.life
+  }
+  return {update,reflectors,tailLight,resetParticles}
 }

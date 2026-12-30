@@ -1,0 +1,137 @@
+import { useEffect, useRef } from 'react'
+import type { DamageItem } from './raceDamage'
+import { clock } from './RaceInstruments'
+import styles from './RaceBanner.module.css'
+
+export type SessionStats = {
+  mode: 'Drive' | 'Auto'
+  lap: number
+  lapTime: number
+  laps: number[]
+  bestLap: number | null
+  topSpeedKmh: number
+  distanceKm: number
+  damagePct: number
+  wallHits: number
+}
+
+export type SessionSummaryData = SessionStats & {
+  outcome: 'Paused' | 'DNF' | 'Ended'
+  reactionsMs: number[]
+  dnfItems?: DamageItem[]
+}
+
+export default function SessionSummary({
+  data,
+  onClose,
+}: {
+  data: SessionSummaryData | null
+  onClose: () => void
+}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+
+  useEffect(() => {
+    const el = dialog.current
+    if (!el) return
+    if (data && !el.open) el.showModal()
+    else if (!data && el.open) el.close()
+  }, [data])
+
+  const bestReaction = data?.reactionsMs.length
+    ? Math.min(...data.reactionsMs)
+    : null
+  const avgReaction = data?.reactionsMs.length
+    ? Math.round(data.reactionsMs.reduce((a, b) => a + b, 0) / data.reactionsMs.length)
+    : null
+
+  return (
+    <dialog
+      ref={dialog}
+      className={`${styles.options} ${styles.summaryDialog}`}
+      aria-label="Session summary"
+      onClose={onClose}
+    >
+      {data && (
+        <>
+          <div className={styles.summaryHead}>
+            <h2>Session Summary</h2>
+            <span className={styles.summaryBadge} data-outcome={data.outcome}>
+              {data.outcome}
+            </span>
+          </div>
+          <div className={styles.summaryGrid}>
+            <div className={styles.summaryStat}>
+              <small>Top Speed</small>
+              <strong>{Math.round(data.topSpeedKmh)} km/h</strong>
+            </div>
+            <div className={styles.summaryStat}>
+              <small>Distance</small>
+              <strong>{data.distanceKm.toFixed(2)} km</strong>
+            </div>
+            <div className={styles.summaryStat}>
+              <small>Damage</small>
+              <strong>{data.damagePct}%</strong>
+            </div>
+            <div className={styles.summaryStat}>
+              <small>{data.mode === 'Drive' ? 'Wall Hits' : 'Mode'}</small>
+              <strong>{data.mode === 'Drive' ? data.wallHits : 'Auto'}</strong>
+            </div>
+          </div>
+
+          {bestReaction !== null && avgReaction !== null && (
+            <div className={styles.summaryReaction}>
+              <small>Reaction Time</small>
+              <span>
+                Best <strong>{bestReaction} ms</strong>
+                {data.reactionsMs.length > 1 && <> · Avg {avgReaction} ms ({data.reactionsMs.length})</>}
+              </span>
+            </div>
+          )}
+
+          <div className={styles.summarySection}>
+            <h3>Lap Times</h3>
+            {data.laps.length > 0 ? (
+              <ul className={styles.lapList}>
+                {data.laps.map((time, idx) => {
+                  const isBest = data.laps.length > 1 && time === data.bestLap
+                  return (
+                    <li key={idx} data-best={isBest}>
+                      <span>Lap {idx + 1}</span>
+                      <strong>
+                        {isBest && <em>Best</em>}
+                        {clock(time)}
+                      </strong>
+                    </li>
+                  )
+                })}
+                <li className={styles.lapCurrent}>
+                  <span>Lap {data.lap} (in progress)</span>
+                  <strong>{clock(data.lapTime)}</strong>
+                </li>
+              </ul>
+            ) : (
+              <p className={styles.summaryEmpty}>
+                No completed laps yet · Lap {data.lap} at {clock(data.lapTime)}
+              </p>
+            )}
+          </div>
+
+          {data.dnfItems && data.dnfItems.length > 0 && (
+            <div className={styles.summarySection}>
+              <h3>Damage Breakdown</h3>
+              <div className={styles.damageChips}>
+                {data.dnfItems.map(item => (
+                  <span key={item.id} className={styles.damageChip} data-status={item.status}>
+                    {item.label} · {item.status}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <button onClick={() => dialog.current?.close()}>Close</button>
+        </>
+      )}
+    </dialog>
+  )
+}

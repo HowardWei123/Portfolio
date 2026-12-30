@@ -4,6 +4,7 @@ import DrivingPanel from './DrivingPanel'
 import RaceInstruments, { clock, type Instruments } from './RaceInstruments'
 import { DriveControls } from './driveControls'
 import type { DamageItem } from './raceDamage'
+import SessionSummary, { type SessionStats, type SessionSummaryData } from './SessionSummary'
 import styles from './RaceBanner.module.css'
 
 const lightStepMs = 800
@@ -41,6 +42,11 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
   const [reactionMs,setReactionMs] = useState<number|null>(null)
   const reactionArm = useRef<{lightsOut:number,gas:number,brake:number,steer:number}|null>(null)
   const reactionTimer = useRef<number|undefined>(undefined)
+  const reactionsRef = useRef<number[]>([])
+  const statsGetter = useRef<(()=>SessionStats)|null>(null)
+  const [summaryData,setSummaryData] = useState<SessionSummaryData|null>(null)
+  const [summaryOpen,setSummaryOpen] = useState(false)
+  const [endedSummary,setEndedSummary] = useState(false)
   const [dnf,setDnf] = useState<{lap:number,time:number,damage:number,items:DamageItem[]}|null>(null)
   const [hoveredMarker,setHoveredMarker] = useState<string|null>(null)
   const [pinnedMarker,setPinnedMarker] = useState<string|null>(null)
@@ -51,12 +57,30 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
   const [available, setAvailable] = useState(false)
   const [fallback, setFallback] = useState(false)
   const [gridReady,setGridReady] = useState(false)
+  const [introDone,setIntroDone] = useState(false)
   const canvas = useRef<HTMLCanvasElement>(null)
   const lens = useRef<HTMLDivElement>(null)
 
-  const playing = available && running && !settings && !countdown && !resetting && !dnf
+  const playing = available && running && !settings && !summaryOpen && !countdown && !resetting && !dnf
   const initialStart = countdown<0
-  const counting = gridReady && running && !settings && countdown!==0 && !resetting && !dnf
+  const counting = gridReady && running && !settings && !summaryOpen && countdown!==0 && !resetting && !dnf
+
+  function captureSummary(outcome:'Paused'|'DNF'|'Ended', dnfItems?:DamageItem[]) {
+    const stats = statsGetter.current?.()
+    if (!stats) return
+    setSummaryData({
+      ...stats,
+      outcome,
+      reactionsMs: [...reactionsRef.current],
+      dnfItems,
+    })
+  }
+
+  function openSummary() {
+    clearReaction()
+    if (!summaryData) captureSummary(dnf ? 'DNF' : 'Paused', dnf?.items)
+    setSummaryOpen(true)
+  }
 
   function clearReaction() {
     reactionArm.current = null
@@ -89,16 +113,20 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
   },[])
 
   useEffect(()=>{
-    if (!driving || settings || dnf || resetting || paused) {
+    if (!driving || settings || summaryOpen || dnf || resetting || paused) {
       reactionArm.current = null
     }
-  },[driving,settings,dnf,resetting,paused])
+  },[driving,settings,summaryOpen,dnf,resetting,paused])
 
   useEffect(()=>{
     if (!resetting) return
     const midpoint = window.setTimeout(()=>{
       controls.reset()
       clearReaction()
+      reactionsRef.current = []
+      setSummaryData(null)
+      setSummaryOpen(false)
+      setEndedSummary(false)
       setDnf(null)
       setHoveredMarker(null)
       setPinnedMarker(null)
@@ -114,6 +142,8 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
 
   const togglePlayback = () => {
     clearReaction()
+    if (running) captureSummary('Paused')
+    else setEndedSummary(false)
     if (driving) setPaused(running)
     else setAutoplay(!running)
     setCountdown(running ? 0 : 1)
@@ -124,7 +154,7 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
   useEffect(()=>{
     const onKeyDown = (event:KeyboardEvent) => {
       if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return
-      if (settings || dnf || resetting || !gridReady || fallback) return
+      if (settings || summaryOpen || dnf || resetting || !gridReady || fallback) return
       const target = event.target as HTMLElement | null
       if (target && target.closest('input, textarea, select, [contenteditable]')) return
       const key = event.key.toLowerCase()
@@ -132,6 +162,14 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
         if (event.code==='Space' && target?.closest('button, a')) return
         event.preventDefault()
         clearReaction()
+        if (running) {
+          const stats = statsGetter.current?.()
+          if (stats) {
+            setSummaryData({...stats,outcome:'Paused',reactionsMs:[...reactionsRef.current]})
+          }
+        } else {
+          setEndedSummary(false)
+        }
         if (driving) setPaused(running)
         else setAutoplay(!running)
         setCountdown(running ? 0 : 1)
@@ -139,10 +177,10 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
     }
     window.addEventListener('keydown',onKeyDown)
     return ()=>window.removeEventListener('keydown',onKeyDown)
-  },[driving,running,settings,dnf,resetting,gridReady,fallback])
+  },[driving,running,settings,summaryOpen,dnf,resetting,gridReady,fallback])
 
   function trackMouse(event:PointerEvent<HTMLDivElement>) {
-    if (!driving || !running || settings || dnf || resetting || event.pointerType!=='mouse') return
+    if (!driving || !running || settings || summaryOpen || dnf || resetting || event.pointerType!=='mouse') return
     const rect = event.currentTarget.getBoundingClientRect()
     const overButton = (event.target as Element).closest('button')
     // Remember aim through the lights, but do not carry a menu click into the race.
@@ -215,6 +253,7 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
           })
           if (!race) return false
           if (disposed) { race.dispose(); return false }
+          statsGetter.current = race.getStats
           let last = 0, frame = 0, weather = 0, residue = 0
           let lineWater = 0, standingWater = 0
           const draw = (time:number) => {
@@ -252,6 +291,7 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
               if (gasReact || brakeReact || steerReact) {
                 const ms = Math.max(0,Math.round(performance.now()-arm.lightsOut))
                 reactionArm.current = null
+                reactionsRef.current.push(ms)
                 setReactionMs(ms)
                 if (reactionTimer.current !== undefined) window.clearTimeout(reactionTimer.current)
                 reactionTimer.current = window.setTimeout(()=>{
@@ -266,6 +306,13 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
             if (telemetry?.dnf) {
               setHoveredMarker(null)
               setPinnedMarker(null)
+              const stats = race.getStats()
+              setSummaryData({
+                ...stats,
+                outcome:'DNF',
+                reactionsMs:[...reactionsRef.current],
+                dnfItems:telemetry.dnf,
+              })
               setDnf({lap:telemetry.lap,time:telemetry.lapTime,
                 damage:Math.floor(telemetry.damage*100),items:telemetry.dnf})
             }
@@ -296,6 +343,7 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
           document.documentElement.addEventListener('transitionstart',wake)
           document.documentElement.addEventListener('transitionend',wake)
           cleanup=()=>{
+            statsGetter.current = null
             cancelAnimationFrame(frame)
             observer.disconnect()
             resize.disconnect()
@@ -384,7 +432,16 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
             animationDuration:`${7+i%4}s`,animationDelay:`-${i*1.9}s`,
             animationPlayState:'paused'}}/>)}
       </div>
-      {resetting && <div role="status" className={styles.resetTransition}>Back to pole</div>}
+      {!fallback && !introDone && (
+        <div
+          role="status"
+          className={`${styles.resetTransition} ${styles.initialLoading}`}
+          data-ready={gridReady}
+          onAnimationEnd={()=>{if (gridReady) setIntroDone(true)}}>
+          Loading...
+        </div>
+      )}
+      {resetting && <div role="status" className={styles.resetTransition}>Loading...</div>}
       {dnf && <>
         <div className={styles.markerLayer} aria-label="Car damage markers">
           {dnf.items.map(item=>(
@@ -416,20 +473,39 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
             <span>Lap {dnf.lap} · {clock(dnf.time)}</span>
             <b>Damage {dnf.damage}%</b>
           </div>
-          <button onClick={()=>{setCountdown(1);setResetting(true)}}>Reset</button>
+          <div className={styles.dnfActions}>
+            <button type="button" className={styles.summaryBtn} onClick={openSummary}>Summary</button>
+            <button type="button" onClick={()=>{clearReaction();setCountdown(1);setResetting(true)}}>Reset</button>
+          </div>
         </div>
       </>}
-      {gridReady && !fallback && !dnf && <RaceInstruments ref={instruments} reactionMs={!settings && !paused ? reactionMs : null}/>}
+      {gridReady && !fallback && !dnf && (!running || endedSummary) && summaryData && (
+        <button type="button" className={styles.summaryChip} onClick={openSummary}>Summary</button>
+      )}
+      {gridReady && !fallback && !dnf && <RaceInstruments ref={instruments} reactionMs={!settings && !summaryOpen && !paused ? reactionMs : null}/>}
       {gridReady && !fallback && <DrivingPanel controls={controls} active={driving} playing={playing}
         fullscreen={fullscreen} expand={expand} reset={()=>{clearReaction();setCountdown(1);setResetting(true)}}
         rain={rain} toggleRain={()=>setRain(!rain)}
+        hasSummary={Boolean(summaryData)} openSummary={openSummary}
         onSettings={open=>{
-          if (open) clearReaction()
+          if (open) {
+            clearReaction()
+            if (!dnf && !endedSummary) captureSummary('Paused')
+          }
           setSettings(open)
-          setCountdown(!open && running ? 1 : 0)
+          setCountdown(!open && !summaryOpen && running ? 1 : 0)
         }} toggle={()=>{
           if (fullscreen) void expand()
           clearReaction()
+          if (driving) {
+            // Snapshot stats before circuit.ts resets on switching Drive off.
+            captureSummary('Ended')
+            setEndedSummary(true)
+          } else {
+            reactionsRef.current = []
+            setSummaryData(null)
+            setEndedSummary(false)
+          }
           setDnf(null)
           setHoveredMarker(null)
           setPinnedMarker(null)
@@ -437,6 +513,10 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
           setPaused(false)
           setDriving(!driving)
         }}/>}
+      <SessionSummary data={summaryOpen ? summaryData : null} onClose={()=>{
+        setSummaryOpen(false)
+        if (!dnf && !settings && running) setCountdown(1)
+      }}/>
       {gridReady && !fallback && !dnf && <button aria-label={running ? 'Pause race animation' : 'Play race animation'}
         onClick={togglePlayback}>
         <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden>

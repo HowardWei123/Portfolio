@@ -534,6 +534,11 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
   let reported = false
   let lastResetToken = 0
   let lap = 1, lapTime = 0, lastLap = 0, progress = poleS
+  let lapTimes:number[] = []
+  let topSpeed = 0
+  let totalDistance = 0
+  let wallHits = 0
+  let hitCooldown = 0
   let chaseScale = 1
   let dnfItems:DamageItem[] = []
   let dnfAnim = 0
@@ -2277,6 +2282,11 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
       dnfAnim = 0
       lap = 1
       lapTime = lastLap = elapsed = 0
+      lapTimes = []
+      topSpeed = 0
+      totalDistance = 0
+      wallHits = 0
+      hitCooldown = 0
       progress = poleS
       resetSuspension()
       damage.reset()
@@ -2317,11 +2327,19 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
     const delta = distance-previous
     const travel = delta-length*Math.round(delta/length)
     progress += travel
+    if (travel>0 && dt>0) totalDistance += travel
+    if (dt>0 && speed>topSpeed) topSpeed = speed
+    hitCooldown = Math.max(0,hitCooldown-dt)
+    if (driver?.impact && driver.impact.severity>2 && hitCooldown<=0) {
+      wallHits++
+      hitCooldown = .35
+    }
     if (!driver?.retired) lapTime += elapsed
     const finish = startLineS+lap*length
     if (!driver?.retired && travel>0 && progress>=finish) {
       const remainder = elapsed*(progress-finish)/travel
       lastLap = lapTime-remainder
+      lapTimes.push(lastLap)
       lapTime = remainder
       lap++
     }
@@ -2503,5 +2521,18 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
     draw(0,phase,0,0,0)
     draw(0,phase,0,0,0)
   }
-  return {draw,compile,compileAsync,warmup,dispose}
+  function getStats() {
+    return {
+      mode: (driver ? 'Drive' : 'Auto') as 'Drive' | 'Auto',
+      lap,
+      lapTime,
+      laps: [...lapTimes],
+      bestLap: lapTimes.length ? Math.min(...lapTimes) : null,
+      topSpeedKmh: topSpeed*3.6,
+      distanceKm: totalDistance/1000,
+      damagePct: Math.floor((driver?.damage ?? 0)*100),
+      wallHits,
+    }
+  }
+  return {draw,getStats,compile,compileAsync,warmup,dispose}
 }

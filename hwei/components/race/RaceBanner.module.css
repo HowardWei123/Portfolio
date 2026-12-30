@@ -266,6 +266,17 @@
   background: repeating-conic-gradient(#ffffff25 0 25%, transparent 0 50%) 0 0 / 42px 42px;
   mask-image: linear-gradient(90deg, black, transparent 46%);
 }
+.initialLoading {
+  animation: none;
+  pointer-events: none;
+}
+.initialLoading[data-ready=true] {
+  animation: revealGrid .75s ease-in-out forwards;
+}
+@keyframes revealGrid {
+  0% { clip-path: polygon(0 0,115% 0,100% 100%,0 100%) }
+  100% { clip-path: polygon(115% 0,115% 0,100% 100%,100% 100%) }
+}
 @keyframes returnGrid {
   0% { clip-path: polygon(0 0,0 0,-15% 100%,0 100%) }
   40%,60% { clip-path: polygon(0 0,115% 0,100% 100%,0 100%) }
@@ -273,7 +284,10 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .resetTransition { animation-name: returnFade }
+  .initialLoading { animation: none }
+  .initialLoading[data-ready=true] { animation: revealFade .45s ease-out forwards }
 }
+@keyframes revealFade { from { opacity: 1 } to { opacity: 0 } }
 @keyframes returnFade { 0%,100% {opacity:0} 40%,60% {opacity:1} }
 .markerLayer {
   position: absolute;
@@ -361,9 +375,13 @@
 }
 .result strong { font-size: 1.45em; color: #ff977d; letter-spacing: .07em }
 .result b { border-top: 1px solid #ffffff40; padding-top: 4px; margin-top: 2px }
-.dnf > button {
+.dnfActions {
   pointer-events: auto;
   align-self: flex-end;
+  display: flex;
+  gap: 8px;
+}
+.dnfActions > button {
   background: #f7fbff;
   color: #0a2852;
   border-radius: 10px;
@@ -371,6 +389,130 @@
   font-size: 14px;
   font-weight: 700;
 }
+.dnfActions > .summaryBtn {
+  background: #071932e6;
+  color: white;
+  border: 1px solid #ffffff55;
+}
+.banner .summaryChip {
+  position: absolute;
+  right: 10px;
+  top: 52px;
+  width: auto;
+  height: auto;
+  z-index: 4;
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  color: white;
+  background: #071932e6;
+  border: 1px solid #ffffff55;
+  box-shadow: 0 4px 12px #0004;
+}
+.banner .summaryChip:hover, .dnfActions > .summaryBtn:hover { background: #193e62 }
+.summaryDialog { width: min(94vw, 26rem) }
+.summaryHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.summaryHead h2 { margin: 0 }
+.summaryBadge {
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--rule);
+  color: var(--ink);
+}
+.summaryBadge[data-outcome=DNF] { background: #ff5c6c29; color: #e03131 }
+[data-theme=dark] .summaryBadge[data-outcome=DNF] { color: #ff8787 }
+.summaryGrid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+.summaryStat {
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--rule);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.summaryStat small, .summaryReaction small { color: var(--muted); font-size: 12px }
+.summaryStat strong { font-size: 16px; font-variant-numeric: tabular-nums }
+.summaryReaction {
+  margin-top: 8px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--rule);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.summarySection { margin-top: 12px }
+.summarySection h3 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: .05em;
+}
+.lapList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 160px;
+  overflow: auto;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+}
+.lapList li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 7px 11px;
+  font-variant-numeric: tabular-nums;
+}
+.lapList li + li { border-top: 1px solid var(--rule) }
+.lapList li[data-best=true] strong { color: var(--accent) }
+.lapList em {
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: .05em;
+  margin-right: 6px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--rule);
+  color: var(--accent);
+}
+.lapCurrent { color: var(--muted) }
+.summaryEmpty { margin: 0; font-size: 13px; font-variant-numeric: tabular-nums }
+.damageChips { display: flex; flex-wrap: wrap; gap: 5px }
+.damageChip {
+  font-size: 11px;
+  font-weight: 650;
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--rule);
+  color: var(--ink);
+}
+.damageChip[data-status=lost] { border-color: #ff5c6c88; color: #e03131 }
+.damageChip[data-status=broken] { border-color: #ff9f4388; color: #d96b00 }
+.damageChip[data-status=damaged] { border-color: #e6b80088; color: #9c7400 }
+[data-theme=dark] .damageChip[data-status=lost] { color: #ff8787 }
+[data-theme=dark] .damageChip[data-status=broken] { color: #ffb366 }
+[data-theme=dark] .damageChip[data-status=damaged] { color: #ffd43b }
 .banner:has(.dnf) .pedals { display: none }
 .banner:has(.dnf) .menu { right: 8px }
 .banner[data-fullscreen=true] .dnf { padding: 16px }
@@ -381,5 +523,7 @@
   .result b { padding-top: 2px; margin-top: 1px }
   .markerPin { width: 18px; height: 18px; margin: -9px 0 0 -9px; font-size: 11px }
   .markerTip { font-size: 10px; padding: 2px 5px }
-  .dnf > button { padding: 8px 13px; font-size: 12px }
+  .dnfActions { gap: 6px }
+  .dnfActions > button { padding: 8px 12px; font-size: 12px }
+  .banner .summaryChip { right: 6px; top: 46px; padding: 5px 10px; font-size: 11px }
 }

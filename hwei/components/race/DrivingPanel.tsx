@@ -7,9 +7,10 @@ const buttons: [Control,string,string][] = [
   ['brake','Brake or reverse','↓'], ['gas','Accelerate','↑'],
 ]
 
-export default function DrivingPanel({controls, active, playing, toggle, onSettings, fullscreen, expand, reset, rain, toggleRain}:{
+export default function DrivingPanel({controls, active, playing, toggle, onSettings, fullscreen, expand, reset, rain, toggleRain, hasSummary, openSummary}:{
   controls:DriveControls, active:boolean, playing:boolean, toggle:()=>void, onSettings:(open:boolean)=>void
   fullscreen:boolean, expand:()=>void, reset:()=>void, rain:boolean, toggleRain:()=>void
+  hasSummary:boolean, openSummary:()=>void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [options,setOptions] = useState(devices)
@@ -63,8 +64,8 @@ export default function DrivingPanel({controls, active, playing, toggle, onSetti
   }
 
   return <>
-    <button className={styles.menu} aria-label="Race menu" aria-haspopup="dialog"
-      title="Race menu" onClick={()=>{
+    <button className={styles.menu} aria-label="Driving menu" aria-haspopup="dialog"
+      title="Driving menu" onClick={()=>{
         onSettings(true)
         dialog.current?.showModal()
       }}>
@@ -72,16 +73,17 @@ export default function DrivingPanel({controls, active, playing, toggle, onSetti
         <path d="M3 6h18M3 12h18M3 18h18"/>
       </svg>
     </button>
-    <dialog className={styles.options} ref={dialog} aria-label="Race menu" onClose={()=>onSettings(false)}>
-      <h2>Race menu</h2>
+    <dialog className={styles.options} ref={dialog} aria-label="Driving menu" onClose={()=>onSettings(false)}>
+      <h2>Driving Menu</h2>
       <div className={styles.choices}>
         <button aria-pressed={active} onClick={toggle}>Drive {active?'✓':''}</button>
         <button aria-pressed={rain} onClick={toggleRain}>Rain {rain?'✓':''}</button>
         <button onClick={()=>{reset();dialog.current?.close()}}>Reset</button>
+        {hasSummary && <button onClick={()=>{dialog.current?.close();openSummary()}}>Summary</button>}
         {active && <button onClick={()=>{dialog.current?.close();expand()}}>{fullscreen?'Exit fullscreen':'Fullscreen'}</button>}
       </div>
       {active && <>
-        <label className={styles.inputChoice}>Driving input
+        <label className={styles.inputChoice}>Driving Input
           <select value={source} onChange={event=>void choose(event.target.value as Source)}>
             {options.map(option=><option key={option}>{option}</option>)}
           </select>
@@ -92,7 +94,7 @@ export default function DrivingPanel({controls, active, playing, toggle, onSetti
             <input type="range" min=".25" max="2" step=".05" value={sensitivity}
               onChange={event=>setSensitivity(event.target.valueAsNumber)}/>
           </label>
-          <label className={styles.slider}>Dead zone · ±{deadzone} px
+          <label className={styles.slider}>Dead Zone · ±{deadzone} px
             <input type="range" min="0" max="40" value={deadzone}
               onChange={event=>setDeadzone(event.target.valueAsNumber)}/>
           </label>
@@ -106,7 +108,7 @@ export default function DrivingPanel({controls, active, playing, toggle, onSetti
         <p>Hold the brake after stopping to reverse.</p>
         <p>Press <kbd>Space</kbd> or <kbd>P</kbd> anytime to pause or resume.</p>
       </>}
-      <button onClick={()=>dialog.current?.close()}>Close menu</button>
+      <button onClick={()=>dialog.current?.close()}>Close</button>
     </dialog>
     {active && playing && source==='Mouse' &&
       <div className={styles.cursor}

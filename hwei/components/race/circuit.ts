@@ -4,7 +4,7 @@ import * as T from 'three'
 import { makeCar } from './raceCar'
 import { createDamage, type DamageItem } from './raceDamage'
 
-import {length,point,right,at,heading,positionAt,carHeading,speedAt,advance,pitchAt,ActiveAero,crossover,hairpins,roadHalfAt,laneWidth,segLanesAt,brakingBoards} from './raceRoute'
+import {length,point,right,at,heading,positionAt,carHeading,speedAt,advance,pitchAt,ActiveAero,crossover,hairpins,roadHalfAt,laneWidth,segLanesAt,brakingBoards,straightZones} from './raceRoute'
 import {makeKerbs,wallDistance} from './raceKerbs'
 import { createSky } from './raceSky'
 
@@ -2264,6 +2264,82 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
     scene.add(signGroup)
   }
 
+  // Straight-Mode (SM) activation lines across the asphalt + cantilevered SM boards
+  // hovering over the side of the track (above catch fence, below floodlights).
+  const smCanvas = document.createElement('canvas')
+  smCanvas.width = 256
+  smCanvas.height = 140
+  const smCtx = smCanvas.getContext('2d')!
+  smCtx.fillStyle = '#092452'
+  smCtx.fillRect(0,0,smCanvas.width,smCanvas.height)
+  smCtx.strokeStyle = '#3aa0ff'
+  smCtx.lineWidth = 14
+  smCtx.strokeRect(7,7,smCanvas.width-14,smCanvas.height-14)
+  smCtx.fillStyle = '#ffffff'
+  smCtx.font = '900 84px Arial, Helvetica, sans-serif'
+  smCtx.textAlign = 'center'
+  smCtx.textBaseline = 'middle'
+  smCtx.fillText('SM',smCanvas.width/2,smCanvas.height/2+4)
+  const smTex = new T.CanvasTexture(smCanvas)
+  smTex.colorSpace = T.SRGBColorSpace
+  smTex.anisotropy = Math.min(8,renderer.capabilities.getMaxAnisotropy())
+  const smBoardMat = new T.MeshBasicMaterial({map:smTex})
+  const smLineMat = new T.MeshBasicMaterial({color:0x3aa0ff,side:T.DoubleSide})
+  const smLineVerts:number[] = [], smLineInds:number[] = []
+  const smEdgeVerts:number[] = [], smEdgeInds:number[] = []
+  for (const {start,side} of straightZones) {
+    const hw = roadHalfAt(start)
+    // Transverse electric-blue SM line flanked by crisp white edges.
+    addQuad(
+      smLineVerts,smLineInds,
+      at(start-.30,-hw,.017),at(start-.30,hw,.017),
+      at(start+.30,hw,.017),at(start+.30,-hw,.017),
+    )
+    for (const off of [-.42,.30]) {
+      addQuad(
+        smEdgeVerts,smEdgeInds,
+        at(start+off,-hw,.017),at(start+off,hw,.017),
+        at(start+off+.12,hw,.017),at(start+off+.12,-hw,.017),
+      )
+    }
+    // Cantilevered SM board overhanging the side of the track at the exact activation line.
+    const wall = wallDistance(start,side)
+    const postX = side*(wall+.34)
+    const boardX = side*(wall-1.35)
+    const armLen = Math.abs(postX-boardX)+1.45
+    const signGroup = new T.Group()
+    signGroup.position.copy(at(start,0,0))
+    signGroup.rotation.y = heading(start)
+    const post = new T.Mesh(gantryPostGeo,steel)
+    post.position.set(postX,3.05,0)
+    signGroup.add(post)
+    const arm = new T.Mesh(gantryArmGeo,steel)
+    arm.scale.x = armLen
+    arm.position.set((postX+boardX)*.5,6.05,0)
+    signGroup.add(arm)
+    const panel = new T.Mesh(boardGeo,[steel,steel,steel,steel,smBoardMat,steel])
+    panel.position.set(boardX,5.42,.04)
+    signGroup.add(panel)
+    for (const hx of [-.65,.65]) {
+      const hanger = new T.Mesh(boardHangerGeo,steel)
+      hanger.position.set(boardX+hx,5.88,0)
+      signGroup.add(hanger)
+    }
+    scene.add(signGroup)
+  }
+  if (smLineInds.length) {
+    const smGeo = new T.BufferGeometry()
+    smGeo.setAttribute('position',new T.Float32BufferAttribute(smLineVerts,3))
+    smGeo.setIndex(smLineInds)
+    scene.add(new T.Mesh(smGeo,smLineMat))
+  }
+  if (smEdgeInds.length) {
+    const smEGeo = new T.BufferGeometry()
+    smEGeo.setAttribute('position',new T.Float32BufferAttribute(smEdgeVerts,3))
+    smEGeo.setIndex(smEdgeInds)
+    scene.add(new T.Mesh(smEGeo,checkWhiteMat))
+  }
+
   if (!await flushBatches(distantBatches)) { dispose(); return null }
 
   function draw(dt:number,phase:number,rain:number,lineWater:number,standingWater:number,input?:DriveInput,elapsed=dt,weatherDt=dt,resetToken=0) {
@@ -2310,9 +2386,9 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
       if (dt>0) {
         // Match the calibrated F1 dry launch curve (wet scales traction grip).
         const grip = 1-.28*carWet
-        const launchCap = Math.min(15.0,9.4+.004*launchSpeed*launchSpeed)*grip
-        const powerThrust = 790/Math.max(launchSpeed,10)
-        const accel = Math.max(0,Math.min(launchCap,powerThrust)-(.55+.00088*launchSpeed*launchSpeed))
+        const launchCap = Math.min(16.2,10.2+.005*launchSpeed*launchSpeed)*grip
+        const powerThrust = 930/Math.max(launchSpeed,10)
+        const accel = Math.max(0,Math.min(launchCap,powerThrust)-(.55+.00105*launchSpeed*launchSpeed))
         launchSpeed += accel*dt
         if (launchSpeed >= targetSpeed) { launchSpeed = targetSpeed; launching = false }
       }
@@ -2507,6 +2583,7 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
     })
     resources.forEach(resource=>resource.dispose())
     boardTextures.forEach(tex=>tex.dispose())
+    smTex.dispose()
     fenceTex.dispose()
     renderer.dispose()
   }

@@ -59,6 +59,7 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
   const [gridReady,setGridReady] = useState(false)
   const [introDone,setIntroDone] = useState(false)
   const canvas = useRef<HTMLCanvasElement>(null)
+  const speedBlur = useRef<HTMLDivElement>(null)
   const lens = useRef<HTMLDivElement>(null)
 
   const playing = available && running && !settings && !summaryOpen && !countdown && !resetting && !dnf
@@ -303,6 +304,12 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
             const resetToken = Number(element.dataset.reset) || 0
             const telemetry = race.draw(dt,phase,rain,ease(lineWater),ease(standingWater),input,isDnf ? rawElapsed : elapsed,realElapsed,resetToken)
             if (telemetry) instruments.current?.update(telemetry)
+            if (speedBlur.current) {
+              const kmh = isDnf ? 0 : (telemetry?.speed ?? 0) * 3.6
+              const t = Math.max(0, Math.min(1, (kmh - 150) / 195))
+              const blurOpacity = t * t * (3 - 2 * t) * 0.85
+              speedBlur.current.style.opacity = blurOpacity < 0.005 ? '0' : blurOpacity.toFixed(3)
+            }
             if (telemetry?.dnf) {
               setHoveredMarker(null)
               setPinnedMarker(null)
@@ -415,6 +422,7 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
       </svg>}
       <canvas ref={canvas} data-playing={playing} data-dnf={Boolean(dnf)} data-driving={driving} data-reset={resetId} data-dark={dark} data-rain={rain}
         style={{opacity: gridReady && !fallback ? 1 : 0}} aria-hidden/>
+      <div ref={speedBlur} className={styles.speedBlur} aria-hidden/>
       {gridReady && !fallback && (counting && countdown>0 || !available && running && !settings && !resetting && countdown===0) &&
       <div className={styles.loading} role="status" aria-live="polite">
         <div className={styles.gantry} aria-label={countdown ? `Resuming, light ${countdown} of 5` : 'Five red lights race start countdown'}>
@@ -462,16 +470,46 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
               onFocus={()=>setHoveredMarker(item.id)}
               onBlur={()=>setHoveredMarker(prev=>prev===item.id?null:prev)}
               onClick={()=>setPinnedMarker(prev=>prev===item.id?null:item.id)}>
-              <span aria-hidden="true">{item.status==='lost'?'×':item.status==='broken'?'!':'•'}</span>
-              <em className={styles.markerTip}>{item.label} · {item.status}</em>
+              <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                {item.status==='lost'
+                  ? <path d="M3 3l6 6M9 3l-6 6"/>
+                  : item.status==='broken'
+                    ? <><path d="M6 2.2v4.3"/><circle cx="6" cy="9.2" r=".7" fill="currentColor" stroke="none"/></>
+                    : <circle cx="6" cy="6" r="2.2" fill="currentColor" stroke="none"/>}
+              </svg>
+              <span className={styles.markerTip}>
+                <span className={styles.markerTipLabel}>{item.label}</span>
+                <span className={styles.markerTipStatus}>{item.status}</span>
+              </span>
             </button>
           ))}
         </div>
         <div className={styles.dnf}>
           <div className={styles.result} role="status">
-            <strong>DNF</strong>
-            <span>Lap {dnf.lap} · {clock(dnf.time)}</span>
-            <b>Damage {dnf.damage}%</b>
+            <div className={styles.resultHead}>
+              <strong>DNF</strong>
+              <span className={styles.resultMeta}>Lap {dnf.lap} · {clock(dnf.time)}</span>
+            </div>
+            <div className={styles.resultDamage}>
+              <div className={styles.resultDamageRow}>
+                <span>Damage</span>
+                <b>{dnf.damage}%</b>
+              </div>
+              <div className={styles.resultBar} aria-hidden="true">
+                <i style={{width:`${Math.min(100,Math.max(0,dnf.damage))}%`}}/>
+              </div>
+            </div>
+            <div className={styles.resultCounts}>
+              {(['lost','broken','damaged'] as const).map(status=>{
+                const count = dnf.items.filter(i=>i.status===status).length
+                if (!count) return null
+                return (
+                  <span key={status} className={styles.resultCount} data-status={status}>
+                    <i aria-hidden="true"/>{count} {status}
+                  </span>
+                )
+              })}
+            </div>
           </div>
           <div className={styles.dnfActions}>
             <button type="button" className={styles.summaryBtn} onClick={openSummary}>Summary</button>

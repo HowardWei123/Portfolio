@@ -180,12 +180,12 @@ export class Driver {
     // Damaged suspension limits traction. Aero losses matter most at speed.
     const load = Math.min(1,(speed/65)**2)
     const traction = grip*(1-.42*this.suspensionLoss)*(1-this.aeroLoss*load)
-    // Calibrated dry straight-line acceleration:
-    //   0–100 km/h ≈ 2.89 s | 0–200 km/h ≈ 5.10 s | 0–300 km/h ≈ 9.32 s
+    // Calibrated dry straight-line acceleration (2026 modern trim):
+    //   0–100 km/h ≈ 2.63 s | 0–200 km/h ≈ 4.64–4.69 s | 0–300 km/h ≈ 8.21–8.74 s
     // Low-speed launch is traction-limited; downforce raises traction with speed
     // until engine power (P/v) and aero drag take over.
-    const launchCap = Math.min(15.0,9.4+.004*speed*speed)
-    const powerThrust = 790/Math.max(speed,10)
+    const launchCap = Math.min(16.2,10.2+.005*speed*speed)
+    const powerThrust = 930/Math.max(speed,10)
     const forwardThrust = Math.min(launchCap*traction,powerThrust)
     const thrust = this.retired ? 0 : reverse ? -8*brake*Math.max(0,1+longitudinal/13)*traction
       : brake ? 0 : forwardThrust*gas
@@ -195,12 +195,18 @@ export class Driver {
     const limit = (17.5+Math.min(36,speed*speed*.0075))*traction*(mouseSteering ? 1.08 : 1)
     const latDemand = speed*speed*Math.abs(Math.tan(this.wheelAngle))/3.4
     const latUsed = Math.min(limit*.94,latDemand)
+    const latG = latUsed/9.81
     const remainingLongGrip = Math.sqrt(Math.max(0,limit*limit-latUsed*latUsed))*Math.cos(this.wheelAngle)
-    const drag = .00088*(this.straightMode ? .864 : 1)*(1+.45*this.damage)*speed**2
-    // Calibrated so straight-line max-downforce braking from 350 to 80 km/h takes ~170 m.
-    const maxBrake = (13.5+.002*speed*speed)*braking*traction
+    const dragMult = this.straightMode ? .86 : 1
+    const drag = .00105*dragMult*(1+.45*this.damage)*speed**2 + .14*latG*(speed/80)
+    // Lift-off engine braking / MGU-K harvest plus cornering scrub so lifting off
+    // in a 260–300 km/h bend yields ~1.0–1.5 G without penalizing full throttle.
+    const liftOff = !reverse && !this.retired ? 1-gas : 0
+    const engineBrake = liftOff*(1.0+.00025*dragMult*speed*speed+.68*latG)
+    // Calibrated so dry straight-line braking from 350 to 0 km/h takes ~4.0 ± 0.2 s.
+    const maxBrake = (14.8+.0021*speed*speed)*braking*traction
     const appliedBrake = Math.min(maxBrake,remainingLongGrip)
-    const resistance = .55+3*this.suspensionLoss+drag
+    const resistance = .55+3*this.suspensionLoss+drag+engineBrake
       + (this.retired ? 6 : 0) + appliedBrake
     if (speed) this.velocity.multiplyScalar(Math.max(0,1-resistance*dt/speed))
     const driveAccel = reverse ? Math.abs(thrust) : Math.min(Math.abs(thrust),remainingLongGrip)

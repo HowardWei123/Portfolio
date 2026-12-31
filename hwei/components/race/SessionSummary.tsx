@@ -118,14 +118,31 @@ export default function SessionSummary({
 
           {data.dnfItems && data.dnfItems.length > 0 && (
             <div className={styles.summarySection}>
-              <h3>Damage Breakdown</h3>
-              <div className={styles.damageChips}>
-                {data.dnfItems.map(item => (
-                  <span key={item.id} className={styles.damageChip} data-status={item.status}>
-                    {item.label} · {item.status}
-                  </span>
-                ))}
+              <div className={styles.summarySectionHead}>
+                <h3>Damage Report</h3>
+                <div className={styles.summaryCounts}>
+                  {(['lost', 'broken', 'damaged'] as const).map(status => {
+                    const count = data.dnfItems!.filter(i => i.status === status).length
+                    if (!count) return null
+                    return (
+                      <span key={status} className={styles.summaryCount} data-status={status}>
+                        <i aria-hidden="true" />{count} {status}
+                      </span>
+                    )
+                  })}
+                </div>
               </div>
+              <ul className={styles.damageList}>
+                {data.dnfItems.map(item => (
+                  <li key={item.id} className={styles.damageRow} data-status={item.status}>
+                    <span className={styles.damagePart}>
+                      <i className={styles.damageDot} aria-hidden="true" />
+                      {item.label}
+                    </span>
+                    <span className={styles.damageBadge}>{item.status}</span>
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
 

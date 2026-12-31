@@ -64,8 +64,8 @@ export default function DrivingPanel({controls, active, playing, toggle, onSetti
   }
 
   return <>
-    <button className={styles.menu} aria-label="Driving menu" aria-haspopup="dialog"
-      title="Driving menu" onClick={()=>{
+    <button className={styles.menu} aria-label="Settings" aria-haspopup="dialog"
+      title="Settings" onClick={()=>{
         onSettings(true)
         dialog.current?.showModal()
       }}>
@@ -73,8 +73,8 @@ export default function DrivingPanel({controls, active, playing, toggle, onSetti
         <path d="M3 6h18M3 12h18M3 18h18"/>
       </svg>
     </button>
-    <dialog className={styles.options} ref={dialog} aria-label="Driving menu" onClose={()=>onSettings(false)}>
-      <h2>Driving Menu</h2>
+    <dialog className={styles.options} ref={dialog} aria-label="Settings" onClose={()=>onSettings(false)}>
+      <h2>Settings</h2>
       <div className={styles.choices}>
         <button aria-pressed={active} onClick={toggle}>Drive {active?'✓':''}</button>
         <button aria-pressed={rain} onClick={toggleRain}>Rain {rain?'✓':''}</button>

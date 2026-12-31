@@ -490,14 +490,14 @@ function buildProfile(
   }
 
   // Balance power and drag at terminal speed so acceleration tails off smoothly.
-  // Calibrated dry straight-line acceleration:
-  //   0–100 km/h ≈ 2.89 s | 0–200 km/h ≈ 5.10 s | 0–300 km/h ≈ 9.32 s
-  const powerPerKg = T.MathUtils.lerp(790,720,moisture)
-  // Calibrated so straight-line max-downforce braking from 350 to 80 km/h takes ~170 m.
-  const braking = T.MathUtils.lerp(.66,.59,moisture)
-  const tractionBase = T.MathUtils.lerp(9.4,9.4*.72,moisture)
-  const tractionAero = T.MathUtils.lerp(.004,.004*.72,moisture)
-  const tractionMax = T.MathUtils.lerp(15.0,15.0*.72,moisture)
+  // Calibrated dry straight-line acceleration (2026 modern trim):
+  //   0–100 km/h ≈ 2.63 s | 0–200 km/h ≈ 4.64–4.69 s | 0–300 km/h ≈ 8.21–8.74 s
+  const powerPerKg = T.MathUtils.lerp(930,840,moisture)
+  // Calibrated so dry straight-line braking from 350 to 0 km/h takes ~4.0 ± 0.2 s.
+  const braking = T.MathUtils.lerp(.76,.68,moisture)
+  const tractionBase = T.MathUtils.lerp(10.2,10.2*.72,moisture)
+  const tractionAero = T.MathUtils.lerp(.005,.005*.72,moisture)
+  const tractionMax = T.MathUtils.lerp(16.2,16.2*.72,moisture)
   const rolling = .55
   const baseDrag = (powerPerKg/baseTopSpeed-rolling)/baseTopSpeed**2
   const straightDrag = (powerPerKg/straightTopSpeed-rolling)/straightTopSpeed**2
@@ -645,22 +645,40 @@ export function sweeperLoad(s:number,speed:number,moisture:number) {
   return T.MathUtils.smoothstep(speed,55,77)*T.MathUtils.smoothstep(k*speed*speed,12,36)
 }
 
+// Explicit Straight-Mode (SM) activation zones at the beginning of each long straight.
+// Painted SM lines and cantilevered SM boards sit at `start`.
+export const straightZones = sections
+  .filter(sec => sec.straight >= 400)
+  .map(sec => ({
+    start: sec.entry - sec.straight + 35,
+    end: sec.entry,
+    side: sec.sign,
+  }))
+
 // Use one zone through the kink so braking there cannot reopen the wings.
 export function straightZone(s:number) {
   const u = (s%length+length)%length
   if (kinkIndex>=0 && u>=runStart && u<=runEnd) return runEnd
-  const {section,offset} = sample(u)
-  return offset<0 && section.straight>=400 ? section.entry : null
+  const zone = straightZones.find(z => u >= z.start && u <= z.end)
+  return zone ? zone.end : null
 }
 
 export class ActiveAero {
   private zone:number|null = null
+  private initialized = false
   open = false
 
   update(station:number,braking:boolean,forward:boolean) {
     const next = straightZone(station)
-    if (next!==null && next!==this.zone && forward) this.open = true
-    if (braking) this.open = false
+    if (!this.initialized) {
+      this.initialized = true
+      this.zone = next
+      return false
+    }
+    // Only open straight mode when crossing INTO a straight at its SM line,
+    // never instantly mid-straight on a standing start or reset.
+    if (next!==null && this.zone===null && forward && !braking) this.open = true
+    if (braking || next===null) this.open = false
     this.zone = next
     return this.open
   }

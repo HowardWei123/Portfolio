@@ -93,7 +93,7 @@ export default function SessionSummary({
             {data.laps.length > 0 ? (
               <ul className={styles.lapList}>
                 {data.laps.map((time, idx) => {
-                  const isBest = data.laps.length > 1 && time === data.bestLap
+                  const isBest = data.bestLap !== null && time === data.bestLap
                   return (
                     <li key={idx} data-best={isBest}>
                       <span>Lap {idx + 1}</span>

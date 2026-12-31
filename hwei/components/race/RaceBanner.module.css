@@ -209,6 +209,7 @@
 .instruments div:first-child span { font-size: 1.45em }
 .instruments span:empty { display: none }
 .status { color: #ffdda8 }
+.bestLapLine { color: #7ce38b; font-weight: 700 }
 .reactionLine { color: white; font-weight: 700 }
 .reactionLine[data-tier=fast] { color: #7ce38b }
 .reactionLine[data-tier=ok] { color: #ffdda8 }

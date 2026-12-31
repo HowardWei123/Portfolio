@@ -14,73 +14,113 @@ export function makeCar(reflections: (shader:T.WebGLProgramParametersWithUniform
   // halo, wing edge trims), subtle bold red racing accents, no sponsors/logos.
   // Deep metallic cobalt-blue bodywork with painted-on RB22-inspired white & red livery
   // (zero raised stripe pipes or z-fighting; colors follow detached part geometry via local position).
-  const blue = new T.MeshPhongMaterial({color: 0x061b5e, shininess: 92, specular: 0x5684e8})
+  // Canonical 2026 livery palette (single source of truth shared between
+  // Phong materials and painted-on shader masks so every blue, white, and red matches identically).
+  const LIVERY_BLUE = 0x061f6e
+  const LIVERY_WHITE = 0xf5f6fa
+  const LIVERY_RED = 0xd9111d
+  const SPEC_BLUE = new T.Color(0x6f8cc4)
+  const SPEC_WHITE = new T.Color(0xd0d4dc)
+  const SPEC_RED = new T.Color(0x4e2d31)
+  const liveryBlueColor = new T.Color(LIVERY_BLUE)
+  const liveryWhiteColor = new T.Color(LIVERY_WHITE)
+  const liveryRedColor = new T.Color(LIVERY_RED)
+  // Keep material specular pure white and tint per-paint RGB inside the shader so painted-on
+  // red & white stripes receive the exact same specular as liveryRed & liveryWhite meshes.
+  const blue = new T.MeshPhongMaterial({color: LIVERY_BLUE, shininess: 82, specular: 0xffffff})
   blue.onBeforeCompile = shader => {
+    shader.uniforms.uLiveryWhite = {value: liveryWhiteColor}
+    shader.uniforms.uLiveryRed = {value: liveryRedColor}
+    shader.uniforms.uSpecBlue = {value: SPEC_BLUE}
+    shader.uniforms.uSpecWhite = {value: SPEC_WHITE}
+    shader.uniforms.uSpecRed = {value: SPEC_RED}
     shader.vertexShader = 'varying vec3 vCarPos;\n' + shader.vertexShader.replace(
       '#include <begin_vertex>',
       '#include <begin_vertex>\n vCarPos = position;',
     )
-    shader.fragmentShader = 'varying vec3 vCarPos;\n' + shader.fragmentShader
+    shader.fragmentShader = 'varying vec3 vCarPos;\nuniform vec3 uLiveryWhite;\nuniform vec3 uLiveryRed;\nuniform vec3 uSpecBlue;\nuniform vec3 uSpecWhite;\nuniform vec3 uSpecRed;\n' + shader.fragmentShader
       .replace('#include <color_fragment>', `
         #include <color_fragment>
-        // 1) White nose crest + flanking red pinstripes flowing seamlessly onto monocoque flanks.
+        // Clamp fwidth so narrow racing stripes stay crisp and saturated even at mid/DNF distance.
+        float fwZ = clamp(fwidth(vCarPos.z), 0.0015, 0.003);
+        float fwX = clamp(fwidth(vCarPos.x), 0.0015, 0.003);
+        float fwY = clamp(fwidth(vCarPos.y), 0.0015, 0.003);
+        // 1) Crisp white nose crest + bold flanking crimson pinstripes flowing onto monocoque flanks.
         float noseT = clamp((-vCarPos.z - 0.78) / 1.96, 0.0, 1.0);
         float noseHalfW = mix(0.145, 0.048, noseT);
-        float onNose = smoothstep(-0.72, -0.88, vCarPos.z) * (1.0 - smoothstep(-2.70, -2.75, vCarPos.z));
+        float onNose = (1.0 - smoothstep(-0.76 - fwZ, -0.74 + fwZ, vCarPos.z)) * smoothstep(-2.74 - fwZ, -2.72 + fwZ, vCarPos.z);
         float noseTopY = mix(0.468, 0.142, noseT);
-        float noseWhite = onNose * smoothstep(noseTopY - 0.011, noseTopY + 0.011, vCarPos.y)
-          * (1.0 - smoothstep(noseHalfW - 0.012, noseHalfW + 0.008, abs(vCarPos.x)));
-        float noseRed = onNose * smoothstep(noseTopY - 0.045, noseTopY - 0.010, vCarPos.y)
-          * (1.0 - smoothstep(0.011, 0.020, abs(abs(vCarPos.x) - (noseHalfW + 0.019))));
+        float noseWhite = onNose * smoothstep(noseTopY - 0.003 - fwY, noseTopY + 0.003 + fwY, vCarPos.y)
+          * (1.0 - smoothstep(noseHalfW - 0.003 - fwX, noseHalfW + 0.003 + fwX, abs(vCarPos.x)));
+        float noseRed = onNose * smoothstep(noseTopY - 0.052 - fwY, noseTopY - 0.044 + fwY, vCarPos.y)
+          * (1.0 - smoothstep(0.015 - fwX, 0.019 + fwX, abs(abs(vCarPos.x) - (noseHalfW + 0.018))));
 
-        // 2) White airbox / roll-hoop painted crest + crisp red divider stripe
-        float inAirboxZ = smoothstep(-0.04, 0.04, vCarPos.z) * (1.0 - smoothstep(0.66, 0.84, vCarPos.z));
+        // 2) Pure white airbox / roll-hoop crest + razor-sharp crimson stripe matching the shark fin.
+        float inAirboxZ = smoothstep(-0.02 - fwZ, 0.00 + fwZ, vCarPos.z) * (1.0 - smoothstep(0.72 - fwZ, 0.74 + fwZ, vCarPos.z));
         float airboxCutY = 0.718 - 0.14 * max(0.0, vCarPos.z - 0.25);
-        float inBodyX = 1.0 - smoothstep(0.20, 0.23, abs(vCarPos.x));
-        float airboxWhite = inAirboxZ * inBodyX * smoothstep(airboxCutY - 0.012, airboxCutY + 0.012, vCarPos.y);
-        float airboxRed = inAirboxZ * inBodyX * (1.0 - smoothstep(0.015, 0.026, abs(vCarPos.y - (airboxCutY - 0.020))));
+        float inBodyX = 1.0 - smoothstep(0.205 - fwX, 0.211 + fwX, abs(vCarPos.x));
+        float airboxWhite = inAirboxZ * inBodyX * smoothstep(airboxCutY - 0.003 - fwY, airboxCutY + 0.003 + fwY, vCarPos.y);
+        float airboxRed = inAirboxZ * inBodyX * (1.0 - smoothstep(0.022 - fwY, 0.026 + fwY, abs(vCarPos.y - (airboxCutY - 0.025))));
 
-        // 3) 2026 Concept swept double sidepod ribbon (crisp white upper, bold red lower)
-        float inPodZ = smoothstep(-0.44, -0.26, vCarPos.z) * (1.0 - smoothstep(0.95, 1.24, vCarPos.z));
+        // 3) 2026 Concept swept double sidepod ribbon (crisp pure white upper, bold crimson lower).
+        float inPodZ = smoothstep(-0.42 - fwZ, -0.40 + fwZ, vCarPos.z) * (1.0 - smoothstep(1.06 - fwZ, 1.09 + fwZ, vCarPos.z));
         float podT = clamp((vCarPos.z + 0.42) / 1.56, 0.0, 1.0);
         float podY = 0.468 - 0.115 * podT + 0.028 * sin(podT * 3.14159);
-        float onPod = smoothstep(0.26, 0.32, abs(vCarPos.x)) * (1.0 - smoothstep(0.58, 0.62, vCarPos.y));
-        float podWhite = inPodZ * onPod * (1.0 - smoothstep(0.015, 0.024, abs(vCarPos.y - (podY + 0.036))));
-        float podRed = inPodZ * onPod * (1.0 - smoothstep(0.015, 0.024, abs(vCarPos.y - (podY - 0.010))));
+        float onPod = smoothstep(0.245 - fwX, 0.252 + fwX, abs(vCarPos.x)) * (1.0 - smoothstep(0.585 - fwY, 0.595 + fwY, vCarPos.y));
+        float podWhite = inPodZ * onPod * (1.0 - smoothstep(0.015 - fwY, 0.019 + fwY, abs(vCarPos.y - (podY + 0.036))));
+        float podRed = inPodZ * onPod * (1.0 - smoothstep(0.022 - fwY, 0.026 + fwY, abs(vCarPos.y - (podY - 0.012))));
 
-        // 4) Painted white top edge along the continuous 2026 horseshoe halo rim & pylon
-        float onPylon = smoothstep(-0.92, -0.84, vCarPos.z) * (1.0 - smoothstep(-0.45, -0.39, vCarPos.z));
+        // 4) Pure white painted top edge along the continuous 2026 horseshoe halo rim & pylon.
+        float onPylon = smoothstep(-0.92, -0.89, vCarPos.z) * (1.0 - smoothstep(-0.43, -0.40, vCarPos.z));
         float pylonTop = mix(0.525, 0.790, clamp((vCarPos.z + 0.92) / 0.47, 0.0, 1.0));
-        float pylonWhite = onPylon * (1.0 - smoothstep(0.013, 0.022, abs(vCarPos.x))) * smoothstep(pylonTop - 0.016, pylonTop + 0.002, vCarPos.y);
-        float onHaloRim = smoothstep(-0.49, -0.42, vCarPos.z) * (1.0 - smoothstep(0.10, 0.18, vCarPos.z))
-          * (1.0 - step(0.02, vCarPos.z) * (1.0 - smoothstep(0.15, 0.19, abs(vCarPos.x))));
+        float pylonWhite = onPylon * (1.0 - smoothstep(0.013 - fwX, 0.018 + fwX, abs(vCarPos.x))) * smoothstep(pylonTop - 0.010 - fwY, pylonTop - 0.002 + fwY, vCarPos.y);
+        float onHaloRim = smoothstep(-0.49, -0.46, vCarPos.z) * (1.0 - smoothstep(0.13, 0.16, vCarPos.z))
+          * (1.0 - step(0.02, vCarPos.z) * (1.0 - smoothstep(0.15, 0.18, abs(vCarPos.x))));
         float rimTop = 0.788 - 0.068 * max(0.0, vCarPos.z + 0.44);
-        float haloWhite = onHaloRim * smoothstep(rimTop - 0.008, rimTop + 0.006, vCarPos.y) * (1.0 - smoothstep(0.30, 0.33, abs(vCarPos.x)));
+        float haloWhite = onHaloRim * smoothstep(rimTop - 0.005 - fwY, rimTop + 0.003 + fwY, vCarPos.y) * (1.0 - smoothstep(0.30, 0.33, abs(vCarPos.x)));
 
-        // 5) Crisp painted white leading-edge brow on each wing mirror
+        // 5) Crisp pure white painted leading-edge brow on each wing mirror.
         float onMirror = smoothstep(0.35, 0.39, abs(vCarPos.x)) * smoothstep(-0.74, -0.70, vCarPos.z) * (1.0 - smoothstep(-0.55, -0.53, vCarPos.z));
-        float mirrorWhite = onMirror * smoothstep(0.592, 0.604, vCarPos.y);
+        float mirrorWhite = onMirror * smoothstep(0.592 - fwY, 0.598 + fwY, vCarPos.y);
 
-        vec3 paintWhite = vec3(0.90, 0.93, 0.98);
-        vec3 paintRed = vec3(0.74, 0.012, 0.021);
-        float whiteMask = clamp(max(max(max(noseWhite, airboxWhite), podWhite), max(max(haloWhite, pylonWhite), mirrorWhite)), 0.0, 1.0);
-        float redMask = clamp(max(max(noseRed, airboxRed), podRed), 0.0, 1.0);
-        diffuseColor.rgb = mix(diffuseColor.rgb, paintWhite, whiteMask);
-        diffuseColor.rgb = mix(diffuseColor.rgb, paintRed, redMask);
+        // Crisp vinyl-like transitions prevent partially blended red+blue pink halos on curved shoulders.
+        float liveryWhiteMask = smoothstep(0.20, 0.40, clamp(max(max(max(noseWhite, airboxWhite), podWhite), max(max(haloWhite, pylonWhite), mirrorWhite)), 0.0, 1.0));
+        float liveryRedMask = smoothstep(0.18, 0.35, clamp(max(max(noseRed, airboxRed), podRed), 0.0, 1.0)) * (1.0 - liveryWhiteMask);
+        float paintBlue = pow(1.0 - clamp(liveryWhiteMask + liveryRedMask, 0.0, 1.0), 2.5);
+        diffuseColor.rgb = mix(diffuseColor.rgb, uLiveryRed, liveryRedMask);
+        diffuseColor.rgb = mix(diffuseColor.rgb, uLiveryWhite, liveryWhiteMask);
+      `)
+      .replace('#include <lights_fragment_end>', `
+        #include <lights_fragment_end>
+        // Exact per-paint RGB specular tint so painted red matches liveryRed (shark fin) and white matches liveryWhite.
+        vec3 paintSpecTint = mix(uSpecBlue, uSpecRed, liveryRedMask);
+        paintSpecTint = mix(paintSpecTint, uSpecWhite, liveryWhiteMask);
+        reflectedLight.directSpecular *= paintSpecTint;
+        reflectedLight.indirectSpecular *= paintSpecTint;
       `)
       .replace('#include <opaque_fragment>', `
+        // Keep the metallic cobalt Fresnel glow strictly on blue bodywork so white & red stay true and never turn lavender/pink.
         float grazing = 1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
-        outgoingLight += vec3(.018,.098,.38) * pow(grazing, 2.2);
+        outgoingLight += vec3(.010, .052, .26) * pow(grazing, 2.8) * paintBlue;
+        outgoingLight += vec3(.018) * pow(grazing, 4.2) * (1.0 - paintBlue);
         #include <opaque_fragment>
       `)
     reflections(shader)
+    // Keep night street-light blue diffuse bounce strictly on blue bodywork so crimson never shifts pink/purple.
+    shader.fragmentShader = shader.fragmentShader.replace(
+      'vec3(.009,.032,.14)',
+      '(vec3(.009,.032,.14) * paintBlue)',
+    )
   }
-  const liveryWhite = new T.MeshPhongMaterial({color: 0xf4f7fc, shininess: 68, specular: 0xffffff})
-  const liveryRed = new T.MeshPhongMaterial({color: 0xe01c28, shininess: 72, specular: 0xff8088})
-  const helmetRed = new T.MeshPhongMaterial({color: 0xd91a24, shininess: 95, specular: 0xff9b9b})
-  const visor = new T.MeshPhongMaterial({color: 0x0c1322, shininess: 120, specular: 0x8cc2ff})
-  const carbon = new T.MeshPhongMaterial({color: 0x10182d})
-  const trim = new T.MeshPhongMaterial({color: 0x1c52b8, specular: 0x7eb8ff})
+  const liveryWhite = new T.MeshPhongMaterial({color: liveryWhiteColor, shininess: 82, specular: SPEC_WHITE})
+  const liveryRed = new T.MeshPhongMaterial({color: liveryRedColor, shininess: 82, specular: SPEC_RED})
+  const helmetRed = new T.MeshPhongMaterial({color: liveryRedColor, shininess: 96, specular: 0x684246})
+  const visor = new T.MeshPhongMaterial({color: 0x0b101b, shininess: 120, specular: 0x8cb8f5})
+  const carbon = new T.MeshPhongMaterial({color: 0x101521, shininess: 32, specular: 0x3b465c})
+  const carbonLipMat = new T.MeshPhongMaterial({color: 0x121826, shininess: 42, specular: 0x485670})
+  const cockpitCavityMat = new T.MeshPhongMaterial({color: 0x04060c, shininess: 3, specular: 0x0d1220})
+  const driverSuitMat = new T.MeshPhongMaterial({color: 0x0d1322, shininess: 14, specular: 0x26324d})
+  const trim = new T.MeshPhongMaterial({color: liveryBlueColor, shininess: 82, specular: SPEC_BLUE})
   const tread = {value:0}
   const wetBlue = new T.Color(0x168bff)
   const stripe = new T.MeshBasicMaterial({color:0xf0f4fc})
@@ -298,7 +338,9 @@ export function makeCar(reflections: (shader:T.WebGLProgramParametersWithUniform
   // Keep the survival cell and tapered undertray intact when outer panels break off.
   shell([[-1.35,.15,.18,.08],[-.55,.29,.165,.07],[.55,.29,.16,.07],[1.86,.155,.165,.09]],carbon,2,18)
   // Smoothly sculpted 2026 concept monocoque tub rising into swept cockpit shoulders & tight tail.
-  shell([
+  // Built directly from the same loft curves used by the cockpit aperture so the carbon lip sits
+  // flush on the bodywork with a true carved-out hole opening into a dark recessed cavity.
+  const monoSections = [
     [-1.46,.176,.425,.200],
     [-1.08,.215,.488,.168],
     [-.78,.256,.535,.142],
@@ -307,7 +349,90 @@ export function makeCar(reflections: (shader:T.WebGLProgramParametersWithUniform
     [.64,.242,.485,.126],
     [1.24,.192,.345,.128],
     [1.92,.132,.275,.130],
-  ],blue,4,28)
+  ]
+  const monoCurveA = new T.CatmullRomCurve3(monoSections.map(s => new T.Vector3(s[0], s[1], s[2])), false, 'centripetal')
+  const monoCurveB = new T.CatmullRomCurve3(monoSections.map(s => new T.Vector3(s[3], s[4] ?? 0, 0)), false, 'centripetal')
+  const monoAtZ = (z: number) => {
+    // Invert curveA.x(t) = z via bisection for exact longitudinal lookup.
+    let lo = 0, hi = 1
+    for (let k = 0; k < 18; k++) {
+      const mid = (lo + hi) * .5
+      if (monoCurveA.getPoint(mid).x < z) lo = mid
+      else hi = mid
+    }
+    const t = (lo + hi) * .5
+    const a = monoCurveA.getPoint(t), b = monoCurveB.getPoint(t)
+    return {w: Math.max(.004, a.y), h: a.z, base: b.x}
+  }
+  const monoTopY = (x: number, z: number) => {
+    const {w, h, base} = monoAtZ(z)
+    const xn = Math.min(.985, Math.abs(x) / w)
+    const sx = Math.pow(xn, 1 / .80)
+    const cy = -Math.sqrt(Math.max(0, 1 - sx * sx))
+    const yRaw = .5 - .5 * cy
+    return base + Math.pow(yRaw, .86) * Math.max(.004, h - base)
+  }
+  // Authentic elongated F1 cockpit opening (pointed front under halo pylon, wide shoulders,
+  // tapering cleanly into the roll-hoop base behind the helmet).
+  const cpZFront = -.68, cpZRear = -.03
+  const cpHalfW = (z: number) => {
+    if (z <= cpZFront || z >= cpZRear) return 0
+    const t = (z - cpZFront) / (cpZRear - cpZFront)
+    return .214 * Math.pow(Math.sin(Math.PI * t), .56) * (.76 + .28 * t)
+  }
+  {
+    // Dense Z sampling across the cockpit opening so the cutout contour stays crisp under the lip.
+    const zSamples: number[] = []
+    const outerCount = (monoSections.length - 1) * 4 + 1
+    for (let i = 0; i < outerCount; i++) {
+      const z = monoCurveA.getPoint(i / (outerCount - 1)).x
+      if (z < cpZFront - .04 || z > cpZRear + .04) zSamples.push(z)
+    }
+    const cpSteps = 28
+    for (let i = 0; i <= cpSteps; i++) {
+      zSamples.push(T.MathUtils.lerp(cpZFront - .03, cpZRear + .03, i / cpSteps))
+    }
+    zSamples.sort((a, b) => a - b)
+    const ringSegs = 56
+    const ring: [number, number][] = []
+    for (let j = 0; j < ringSegs; j++) {
+      const theta = -Math.PI/2 + (j / ringSegs) * Math.PI * 2
+      const sx = Math.sin(theta), cy = Math.cos(theta)
+      ring.push([
+        Math.sign(sx) * Math.pow(Math.abs(sx), .80),
+        Math.pow(.5 - .5 * cy, cy > 0 ? .70 : .86),
+      ])
+    }
+    const pts: number[] = [], idx: number[] = []
+    const insideCut: boolean[] = []
+    zSamples.forEach((z, i) => {
+      const {w, h, base} = monoAtZ(z)
+      const spanY = Math.max(.004, h - base)
+      const hw = cpHalfW(z)
+      for (let j = 0; j < ringSegs; j++) {
+        const [rx, ry] = ring[j]
+        const px = rx * w, py = base + ry * spanY
+        pts.push(px, py, z)
+        insideCut.push(hw > 0 && py > .36 && Math.abs(px) < hw - .002)
+        if (i === 0 && j > 0 && j < ringSegs - 1) idx.push(0, j + 1, j)
+        if (i === zSamples.length - 1 && j > 0 && j < ringSegs - 1) {
+          const k = i * ringSegs
+          idx.push(k, k + j, k + j + 1)
+        }
+        if (!i) continue
+        const a = i * ringSegs + j, b = i * ringSegs + (j + 1) % ringSegs
+        const aPrev = a - ringSegs, bPrev = b - ringSegs
+        // Skip any triangle dipping inside the cockpit aperture; the carbon lip cleanly caps the cut edge.
+        if (!insideCut[aPrev] && !insideCut[b] && !insideCut[a]) idx.push(aPrev, b, a)
+        if (!insideCut[b] && !insideCut[aPrev] && !insideCut[bPrev]) idx.push(b, aPrev, bPrev)
+      }
+    })
+    const monoGeo = new T.BufferGeometry()
+    monoGeo.setAttribute('position', new T.Float32BufferAttribute(pts, 3))
+    monoGeo.setIndex(idx)
+    monoGeo.computeVertexNormals()
+    body.add(new T.Mesh(monoGeo, blue))
+  }
   // Sleek narrow drooping 2026 concept nose cone (detachable; white crest & red pinstripes painted on).
   shell([
     [-2.74,.058,.158,.104],
@@ -401,10 +526,10 @@ export function makeCar(reflections: (shader:T.WebGLProgramParametersWithUniform
     bargePanel.position.set(side*.630,0,-.390)
     bargePanel.rotation.y = side*.48
     board.add(bargePanel)
-    // Short swept floor vanes below the inlet, curving out toward the pod shoulder.
+    // Short swept floor vanes below the inlet in matching satin carbon.
     shell([[-.74,.012,.16,.105,.34*side],[-.63,.018,.315,.095,.42*side],
       [-.46,.019,.295,.09,.55*side],[-.28,.014,.185,.09,.61*side],
-      [.02,.009,.14,.105,.65*side]],trim,3,16,board)
+      [.02,.009,.14,.105,.65*side]],carbon,3,16,board)
     // Swept leading edge, raised outer lip and a tapered exit ahead of the rear tyre.
     shell([[-.74,.025,.12,.095,.33*side],[-.6,.12,.12,.08,.395*side],
       [-.39,.22,.115,.07,.48*side],[-.05,.25,.125,.067,.5*side],
@@ -435,27 +560,113 @@ export function makeCar(reflections: (shader:T.WebGLProgramParametersWithUniform
     return {side,pod,board}
   })
 
-  // Recessed cockpit tub tucked cleanly inside the monocoque (never poking out as a flat lid).
-  const cockpitWell = new T.Mesh(new T.CylinderGeometry(.195,.18,.14,22),carbon)
-  cockpitWell.scale.set(.95,1,1.52)
-  cockpitWell.position.set(0,.445,-.29)
-  body.add(cockpitWell)
-  // Smooth form-fitting carbon cockpit coaming lip framing the driver opening.
-  aeroTube([
-    new T.Vector3(0,.532,-.61),
-    new T.Vector3(-.182,.545,-.49),
-    new T.Vector3(-.22,.565,-.28),
-    new T.Vector3(-.195,.586,-.07),
-    new T.Vector3(0,.598,.03),
-    new T.Vector3(.195,.586,-.07),
-    new T.Vector3(.22,.565,-.28),
-    new T.Vector3(.182,.545,-.49),
-  ],()=>[.024,.020],carbon,32,10,body,true)
-  // Sculpted headrest padding nested cleanly behind the driver helmet.
+  // True recessed cockpit opening: molded carbon lip conforming flush to the monocoque surface
+  // around the carved-out hole, plunging into a near-black deep tub so the driver sits inside the car.
+  {
+    const loopSegs = 64
+    const cpZMid = (cpZFront + cpZRear) * .5
+    const cpZHalf = (cpZRear - cpZFront) * .5
+    const baseLoop: {x: number, z: number, nx: number, nz: number, tZ: number}[] = []
+    for (let i = 0; i < loopSegs; i++) {
+      // Clockwise viewed from +Y: front (0, zFront) -> right (+hw) -> rear (0, zRear) -> left (-hw).
+      const phi = (i / loopSegs) * Math.PI * 2
+      const z = cpZMid - Math.cos(phi) * cpZHalf
+      const sideSign = Math.sin(phi) >= 0 ? 1 : -1
+      const hw = cpHalfW(z)
+      // Smooth rounded corners at front/rear tips by blending sin(phi) subtly near tips.
+      const x = sideSign * hw * Math.pow(Math.abs(Math.sin(phi)), .04)
+      const tZ = (z - cpZFront) / (cpZRear - cpZFront)
+      baseLoop.push({x, z, nx: 0, nz: 0, tZ})
+    }
+    for (let i = 0; i < loopSegs; i++) {
+      const prev = baseLoop[(i - 1 + loopSegs) % loopSegs]
+      const next = baseLoop[(i + 1) % loopSegs]
+      const tx = next.x - prev.x, tz = next.z - prev.z
+      const len = Math.hypot(tx, tz) || 1
+      baseLoop[i].nx = tz / len
+      baseLoop[i].nz = -tx / len
+    }
+    // Build lofted ribbon with outward-facing winding along the clockwise loop.
+    const buildLoopRibbon = (profileAt: (p: typeof baseLoop[0]) => [number, number][], mat: T.Material) => {
+      const profLen = profileAt(baseLoop[0]).length
+      const v: number[] = [], f: number[] = []
+      for (let i = 0; i < loopSegs; i++) {
+        const p = baseLoop[i]
+        const prof = profileAt(p)
+        for (let k = 0; k < profLen; k++) {
+          const [off, y] = prof[k]
+          v.push(p.x + p.nx * off, y, p.z + p.nz * off)
+        }
+      }
+      for (let i = 0; i < loopSegs; i++) {
+        const ni = (i + 1) % loopSegs
+        for (let k = 0; k < profLen - 1; k++) {
+          const a = i * profLen + k, b = ni * profLen + k
+          const c = i * profLen + k + 1, d = ni * profLen + k + 1
+          f.push(a, c, b, b, c, d)
+        }
+      }
+      const g = new T.BufferGeometry()
+      g.setAttribute('position', new T.Float32BufferAttribute(v, 3))
+      g.setIndex(f)
+      g.computeVertexNormals()
+      body.add(new T.Mesh(g, mat))
+    }
+    // Carbon cockpit surround lip: outer skirt buried into blue bodywork, low flush crest,
+    // curving gently higher along the rear headrest sides like real F1 side padding.
+    buildLoopRibbon(p => {
+      const rearLift = Math.pow(T.MathUtils.smoothstep(p.tZ, .55, .96), 1.2) * .026
+      const yOut = monoTopY(p.x + p.nx * .026, p.z + p.nz * .026)
+      const yEdge = monoTopY(p.x, p.z)
+      const yIn = monoTopY(p.x - p.nx * .009, p.z - p.nz * .009)
+      return [
+        [.026, yOut - .010],
+        [.018, yOut + .005 + rearLift * .55],
+        [.005, yEdge + .011 + rearLift],
+        [-.006, yIn + .009 + rearLift],
+        [-.011, yIn - .006],
+      ]
+    }, carbonLipMat)
+    // Deep matte near-black inner cockpit wall plunging down to the survival cell floor.
+    const floorY = .25
+    buildLoopRibbon(p => {
+      const yIn = monoTopY(p.x - p.nx * .009, p.z - p.nz * .009)
+      return [
+        [-.011, yIn - .005],
+        [-.014, Math.min(yIn - .04, .46)],
+        [-.020, floorY],
+      ]
+    }, cockpitCavityMat)
+    // Near-black floor closing off the bottom of the cockpit hole.
+    const floorVerts: number[] = [0, floorY, cpZMid]
+    const floorIdx: number[] = []
+    for (let i = 0; i < loopSegs; i++) {
+      const p = baseLoop[i]
+      floorVerts.push(p.x - p.nx * .020, floorY, p.z - p.nz * .020)
+      const ni = (i + 1) % loopSegs
+      floorIdx.push(0, 1 + ni, 1 + i)
+    }
+    const floorGeo = new T.BufferGeometry()
+    floorGeo.setAttribute('position', new T.Float32BufferAttribute(floorVerts, 3))
+    floorGeo.setIndex(floorIdx)
+    floorGeo.computeVertexNormals()
+    body.add(new T.Mesh(floorGeo, cockpitCavityMat))
+  }
+  // Driver shoulders & neck collar tucked deep inside the cockpit hole below the helmet.
+  const driverShoulders = new T.Mesh(new T.SphereGeometry(.155, 18, 12), driverSuitMat)
+  driverShoulders.scale.set(1.06, .52, .86)
+  driverShoulders.position.set(0, .445, -.27)
+  body.add(driverShoulders)
+  // Subtle dark steering wheel top rim peeking inside the forward cockpit cavity.
+  const wheelHint = new T.Mesh(new T.BoxGeometry(.16, .048, .022), carbon)
+  wheelHint.position.set(0, .468, -.52)
+  wheelHint.rotation.x = .24
+  body.add(wheelHint)
+  // Sculpted headrest padding nested strictly inside the roll-hoop walls behind the helmet.
   shell([
-    [-.07,.145,.66,.54],
-    [.02,.175,.69,.54],
-    [.13,.165,.675,.52],
+    [-.06,.118,.645,.46],
+    [.02,.138,.665,.46],
+    [.11,.128,.655,.46],
   ],carbon,2,16)
 
   // Sculpted F1 driver helmet with wrap-around dark tinted visor inside the cockpit.
@@ -659,9 +870,9 @@ export function makeCar(reflections: (shader:T.WebGLProgramParametersWithUniform
     foot.position.x = side * .936
   }
   box(carbon,0,.174,1.94,1.13,.095,.46).rotation.x = -.2
-  // Redesigned "Macarena" active-aero rear wing (no beam wing, same blue/white/carbon palette, zero logos):
-  // 1) Tessellated spoon-shaped lower main plane + tightly nested upper flap forming
-  //    one cohesive sculpted wing when closed (~1.3–1.5 cm slot gap across the entire span).
+  // Sculpted modern F1 tulip/wine-glass rear wing outer structure (flared curved endplates,
+  // dual gull-wing lower beam wing, central exhaust) paired with the previous sleek spoon
+  // main plane and contoured active upper flap (blue/white/carbon palette, zero logos):
   const spoonAt = (u: number) => Math.pow(Math.abs(u), 2.1)
   airfoilWing(.654, 36, 14, u => {
     const au = Math.abs(u)
@@ -680,28 +891,125 @@ export function makeCar(reflections: (shader:T.WebGLProgramParametersWithUniform
     }
   }, blue, rearWing)
 
-  // 2) Support structure (matching the reel):
-  //    - Central lower spine pylon + twin slim symmetrical vertical stays tucked strictly
-  //      underneath the main plane lower surface (never poking through the top).
-  //    - Single smooth central swan-neck pylon sweeping forward around the main plane LE into
-  //      an elevated bulbous horizontal actuator pod.
-  //    - Compact endplate-top vertical pivot stalks & central hinge fin holding the flip axis.
+  // Swept flared tulip endplates (narrow lower base curving outward & upward, rounding smoothly
+  // over the top shoulder into the wing) built as closed watertight lofted airfoil slabs.
+  function tulipEndplate(side: number) {
+    const spine = new T.CatmullRomCurve3([
+      new T.Vector3(side * .506, .250, 0),
+      new T.Vector3(side * .498, .410, 0),
+      new T.Vector3(side * .548, .565, 0),
+      new T.Vector3(side * .648, .760, 0),
+      new T.Vector3(side * .668, .868, 0),
+      new T.Vector3(side * .618, .930, 0),
+    ], false, 'centripetal')
+    const zLeadC = new T.CatmullRomCurve3([
+      new T.Vector3(1.94, .012, 0),
+      new T.Vector3(1.93, .011, 0),
+      new T.Vector3(1.89, .012, 0),
+      new T.Vector3(1.81, .013, 0),
+      new T.Vector3(1.76, .013, 0),
+      new T.Vector3(1.79, .011, 0),
+    ], false, 'centripetal')
+    const zTrailC = new T.CatmullRomCurve3([
+      new T.Vector3(2.120, 0, 0),
+      new T.Vector3(2.125, 0, 0),
+      new T.Vector3(2.138, 0, 0),
+      new T.Vector3(2.148, 0, 0),
+      new T.Vector3(2.150, 0, 0),
+      new T.Vector3(2.138, 0, 0),
+    ], false, 'centripetal')
+    const vSegs = 24, rSegs = 14
+    const pts: number[] = [], inds: number[] = []
+    const up = new T.Vector3()
+    const out = new T.Vector3()
+    for (let i = 0; i <= vSegs; i++) {
+      const v = i / vSegs
+      const p = spine.getPoint(v)
+      const tan = spine.getTangent(v).normalize()
+      // Tangent lies in XY plane; outward normal points (+side, slightly downward).
+      out.set(side * tan.y, -side * tan.x, 0).normalize()
+      up.copy(tan)
+      const zl = zLeadC.getPoint(v), zt = zTrailC.getPoint(v)
+      const zMid = (zl.x + zt.x) * .5
+      const halfZ = (zt.x - zl.x) * .5
+      const halfT = zl.y
+      for (let j = 0; j < rSegs; j++) {
+        const a = (j / rSegs) * Math.PI * 2
+        const cz = Math.cos(a) * halfZ
+        const ct = Math.sin(a) * halfT
+        pts.push(p.x + out.x * ct, p.y + out.y * ct, zMid + cz)
+      }
+      if (i === 0) {
+        for (let j = 1; j < rSegs - 1; j++) inds.push(0, j + 1, j)
+      }
+      if (i === vSegs) {
+        const k = i * rSegs
+        for (let j = 1; j < rSegs - 1; j++) inds.push(k, k + j, k + j + 1)
+      }
+      if (i > 0) {
+        const prev = (i - 1) * rSegs, curr = i * rSegs
+        for (let j = 0; j < rSegs; j++) {
+          const nj = (j + 1) % rSegs
+          const a = prev + j, b = curr + j, c = prev + nj, d = curr + nj
+          if (side > 0) inds.push(a, c, b, b, c, d)
+          else inds.push(a, b, c, b, d, c)
+        }
+      }
+    }
+    const geo = new T.BufferGeometry()
+    geo.setAttribute('position', new T.Float32BufferAttribute(pts, 3))
+    geo.setIndex(inds)
+    geo.computeVertexNormals()
+    rearWing.add(new T.Mesh(geo, blue))
+  }
+  tulipEndplate(-1)
+  tulipEndplate(1)
+
+  // Dual gull-wing lower beam wing sweeping symmetrically from the central crash structure
+  // cleanly into the lower legs of both curved tulip endplates (zero overhang or gaps).
+  for (const side of [-1, 1]) {
+    const beam = airfoilWing(.225, 18, 10, u => {
+      // t = 0 sits inside central crash pod (|x|=.053); t = 1 anchors into endplate leg (|x|=.503).
+      const t = (u * side + 1) * .5
+      const arch = .365 + .078 * Math.sin(Math.PI * Math.pow(t, .88)) + .030 * t
+      return {
+        y: arch,
+        zLead: 1.94 + .015 * t,
+        zTrail: 2.11 + .008 * t,
+        thick: .018 - .003 * t,
+        camber: -.008,
+        pitch: .14 + .04 * (1 - t),
+      }
+    }, blue, rearWing)
+    beam.position.x = side * .278
+  }
+
+  // Central circular carbon exhaust pipe extending solidly from the tail above the FIA rain light,
+  // seated on a carbon cradle connecting straight down into the rear crash structure.
+  const exhaustOuter = new T.Mesh(new T.CylinderGeometry(.054, .058, .26, 20), carbon)
+  exhaustOuter.rotation.x = Math.PI / 2
+  exhaustOuter.position.set(0, .435, 2.03)
+  body.add(exhaustOuter)
+  const exhaustHole = new T.Mesh(new T.CircleGeometry(.044, 18), new T.MeshBasicMaterial({color:0x04070e}))
+  exhaustHole.position.set(0, .435, 2.162)
+  body.add(exhaustHole)
+  box(carbon, 0, .355, 2.05, .105, .17, .22)
+
+  // 2) Support structure anchored solidly into the rear crash structure & diffuser below,
+  //    and tucked strictly underneath the reverted spoon main plane (no floating ends or poke-through).
   const pivotY = .865, pivotZ = 1.990
-  // Central lower spine pylon anchored into the carbon crash structure.
   aeroTube([
-    new T.Vector3(0, .30, 1.88),
-    new T.Vector3(0, .49, 1.87),
-    new T.Vector3(0, .692, 1.855),
-  ], t => [T.MathUtils.lerp(.026, .018, t), T.MathUtils.lerp(.068, .052, t)], carbon, 10, 12, rearWing)
-  // Twin slim symmetrical vertical lower stays seated flush under the spoon belly.
+    new T.Vector3(0, .36, 1.92),
+    new T.Vector3(0, .54, 1.88),
+    new T.Vector3(0, .685, 1.855),
+  ], t => [T.MathUtils.lerp(.026, .018, t), T.MathUtils.lerp(.062, .048, t)], carbon, 8, 12, rearWing)
   for (const side of [-1, 1]) {
     aeroTube([
-      new T.Vector3(side * .155, .31, 1.84),
-      new T.Vector3(side * .155, .50, 1.85),
-      new T.Vector3(side * .155, .695, 1.855),
-    ], () => [.009, .024], carbon, 8, 8, rearWing)
+      new T.Vector3(side * .135, .245, 1.90),
+      new T.Vector3(side * .135, .48, 1.87),
+      new T.Vector3(side * .135, .688, 1.855),
+    ], () => [.010, .024], carbon, 8, 8, rearWing)
   }
-  // Smooth pinch-free central swan-neck arch sweeping forward around the spoon leading edge.
   aeroTube([
     new T.Vector3(0, .685, 1.835),
     new T.Vector3(0, .712, 1.720),
@@ -709,18 +1017,18 @@ export function makeCar(reflections: (shader:T.WebGLProgramParametersWithUniform
     new T.Vector3(0, .855, 1.720),
     new T.Vector3(0, .878, 1.795),
   ], t => [T.MathUtils.lerp(.018, .026, t), T.MathUtils.lerp(.030, .032, t)], carbon, 24, 14, rearWing)
-  // Compact horizontal central actuator pod aligned right at the straight-mode pivot height.
+  // Compact central actuator pod extending back to embrace the upper flap pivot bearing.
   shell([
     [1.71, .024, .898, .842],
     [1.78, .038, .914, .834],
     [1.87, .035, .916, .842],
-    [1.95, .020, .902, .856],
-    [2.00, .011, .885, .860],
+    [1.95, .022, .902, .850],
+    [2.005, .014, .886, .852],
   ], carbon, 3, 18, rearWing)
 
-  // 3) Single full-width active upper flap following the exact spoon contour so closed mode reads
-  //    as one continuous wing. In Straight Mode it flips ~136° backward & up around (pivotY, pivotZ),
-  //    opening to a sleek tight gap (~12–18 cm above the main plane) right above the endplates.
+  // 3) Reverted sleek single full-width active upper flap following the exact spoon contour so
+  //    closed mode reads as one continuous wing (~1.3–1.5 cm slot gap), flipping cleanly open
+  //    in Straight Mode around (pivotY, pivotZ).
   const flapSection = (u: number) => {
     const s = spoonAt(u)
     const leY = .748 + .068 * s
@@ -761,53 +1069,36 @@ export function makeCar(reflections: (shader:T.WebGLProgramParametersWithUniform
       pitch: f.pitch,
     }
   }, liveryWhite, rearFlap)
-  // Compact central & outer pivot crank bearings keeping the flap attached through the full flip.
-  for (const ax of [-.648, 0, .648]) {
-    const f = flapSection(ax / .654)
-    aeroTube([
-      new T.Vector3(ax, 0, 0),
-      new T.Vector3(ax, f.midY - pivotY, f.midZ - pivotZ),
-    ], () => [ax === 0 ? .012 : .009, .016], carbon, 4, 8, rearFlap)
-    const pin = new T.Mesh(new T.CylinderGeometry(.012, .012, ax === 0 ? .030 : .020, 12), carbon)
+  // Compact pivot bearing caps plus a short central actuator strut attaching the pod solidly
+  // to the upper flap in both closed and straight-mode open positions.
+  const centerFlap = flapSection(0)
+  aeroTube([
+    new T.Vector3(0, 0, 0),
+    new T.Vector3(0, centerFlap.midY - pivotY, centerFlap.midZ - pivotZ),
+  ], () => [.014, .018], carbon, 4, 8, rearFlap)
+  for (const ax of [-.642, 0, .642]) {
+    const pin = new T.Mesh(new T.CylinderGeometry(.012, .012, ax === 0 ? .030 : .018, 12), carbon)
     pin.rotation.z = Math.PI / 2
     pin.position.set(ax, 0, 0)
     rearFlap.add(pin)
   }
   rearWing.add(rearFlap)
 
-  // Sculpted trapezoidal rear endplate silhouette (rounded front-top corner, upswept bottom cutout,
-  // clean smooth side panels with zero louvers/logos).
-  const endplateShape = new T.Shape()
-  endplateShape.moveTo(-1.74, .825)
-  endplateShape.quadraticCurveTo(-1.74, .898, -1.815, .904)
-  endplateShape.lineTo(-2.148, .916)
-  endplateShape.quadraticCurveTo(-2.164, .916, -2.164, .900)
-  endplateShape.lineTo(-2.164, .565)
-  endplateShape.quadraticCurveTo(-2.162, .545, -2.142, .545)
-  endplateShape.lineTo(-1.955, .545)
-  endplateShape.quadraticCurveTo(-1.915, .555, -1.885, .640)
-  endplateShape.quadraticCurveTo(-1.845, .748, -1.755, .785)
-  endplateShape.quadraticCurveTo(-1.74, .795, -1.74, .825)
-  const endplateGeo = new T.ExtrudeGeometry(endplateShape, {
-    depth: .018, bevelEnabled: true, bevelThickness: .006, bevelSize: .005, bevelSegments: 3,
-  })
-  // Shape uses x = -z so rotateY(+90°) maps shape +X -> world -Z (front) and -X -> world +Z (rear).
-  endplateGeo.rotateY(Math.PI / 2)
-  endplateGeo.translate(-.009, 0, 0)
-
   const rainLight = new T.MeshBasicMaterial({color:0xff3422})
   // Central FIA rain light mounted flush on the rear face of the carbon crash structure.
   box(rainLight,0,.272,2.172,.105,.12,.025)
-  const wingLights = [-1,1].map(side=>box(rainLight,.66*side,.72,2.17,.048,.24,.026))
+  // Angled rain strips seated flush along the curved trailing faces of the tulip endplates.
+  const wingLights = [-1,1].map(side=>{
+    const light = box(rainLight,.596*side,.662,2.149,.020,.16,.016)
+    light.rotation.z = -side*.485
+    return light
+  })
   rearWing.add(...wingLights)
 
   const suspension: {
     wheel:T.Group, arms:T.Mesh[], tread:number, displacement:number, velocity:number
   }[] = []
   for (const side of [-1,1]) {
-    const ep = new T.Mesh(endplateGeo, blue)
-    ep.position.x = side * .658
-    rearWing.add(ep)
     box(carbon,side*.51,.17,2,.025,.18,.41)
     box(carbon,side*.26,.166,2,.02,.155,.41)
     // Sleek sculpted aerodynamic F1 wing mirror (white brow is painted via shader).
@@ -942,17 +1233,20 @@ export function makeCar(reflections: (shader:T.WebGLProgramParametersWithUniform
     }
     return impact
   }
-  let aeroState = 0
-  function setAero(target:number,dt:number) {
-    aeroState += T.MathUtils.clamp(target-aeroState,-3.2*dt,3.2*dt)
+  let frontAeroState = 0
+  let rearAeroState = 0
+  function setAero(frontTarget:number,dt:number,rearTarget=frontTarget) {
+    frontAeroState += T.MathUtils.clamp(frontTarget-frontAeroState,-3.2*dt,3.2*dt)
+    rearAeroState += T.MathUtils.clamp(rearTarget-rearAeroState,-3.2*dt,3.2*dt)
     // Compact "Macarena" Straight Mode: upper flap flips ~136° backward & up over (y=.865, z=1.990),
     // opening to a sleek tight gap just above the endplates (~12–18 cm above the main plane).
-    const smooth = aeroState * aeroState * (3 - 2 * aeroState)
-    rearFlap.rotation.x = -2.38 * smooth
-    frontFlap.rotation.x = .29 * smooth
+    const frontSmooth = frontAeroState * frontAeroState * (3 - 2 * frontAeroState)
+    const rearSmooth = rearAeroState * rearAeroState * (3 - 2 * rearAeroState)
+    rearFlap.rotation.x = -2.38 * rearSmooth
+    frontFlap.rotation.x = .29 * frontSmooth
   }
   function resetSuspension() {
-    aeroState = 0
+    frontAeroState = rearAeroState = 0
     for (const spring of suspension) {
       spring.displacement = spring.velocity = 0
       spring.wheel.rotation.x = 0

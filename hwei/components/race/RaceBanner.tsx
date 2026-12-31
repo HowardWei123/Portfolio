@@ -66,9 +66,21 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
   const initialStart = countdown<0
   const counting = gridReady && running && !settings && !summaryOpen && countdown!==0 && !resetting && !dnf
 
+  function hasRealDriveStats(stats:SessionStats, outcome:'Paused'|'DNF'|'Ended') {
+    return stats.mode === 'Drive' && (
+      outcome === 'DNF' ||
+      stats.distanceKm > 0 ||
+      stats.lapTime > 0 ||
+      stats.laps.length > 0 ||
+      stats.wallHits > 0 ||
+      stats.damagePct > 0
+    )
+  }
+
   function captureSummary(outcome:'Paused'|'DNF'|'Ended', dnfItems?:DamageItem[]) {
+    if (!driving) return
     const stats = statsGetter.current?.()
-    if (!stats) return
+    if (!stats || !hasRealDriveStats(stats, outcome)) return
     setSummaryData({
       ...stats,
       outcome,
@@ -78,8 +90,8 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
   }
 
   function openSummary() {
+    if (!summaryData) return
     clearReaction()
-    if (!summaryData) captureSummary(dnf ? 'DNF' : 'Paused', dnf?.items)
     setSummaryOpen(true)
   }
 
@@ -142,6 +154,7 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
   },[controls,resetting])
 
   const togglePlayback = () => {
+    autoPausedRef.current = false
     clearReaction()
     if (running) captureSummary('Paused')
     else setEndedSummary(false)
@@ -162,13 +175,14 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
       if (key==='p' || event.code==='Space') {
         if (event.code==='Space' && target?.closest('button, a')) return
         event.preventDefault()
+        autoPausedRef.current = false
         clearReaction()
-        if (running) {
+        if (running && driving) {
           const stats = statsGetter.current?.()
-          if (stats) {
+          if (stats && hasRealDriveStats(stats, 'Paused')) {
             setSummaryData({...stats,outcome:'Paused',reactionsMs:[...reactionsRef.current]})
           }
-        } else {
+        } else if (!running) {
           setEndedSummary(false)
         }
         if (driving) setPaused(running)
@@ -215,12 +229,76 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
     }
   }
 
+  // Keep listeners registered once via a live ref so tab/window transitions can never
+  // miss a pause or accidentally auto-resume when returning from Alt+Tab.
+  const pauseCtx = useRef({driving,running,settings,summaryOpen,dnf,resetting,fallback})
+  const autoPausedRef = useRef(false)
+  useEffect(()=>{
+    pauseCtx.current = {driving,running,settings,summaryOpen,dnf,resetting,fallback}
+  },[driving,running,settings,summaryOpen,dnf,resetting,fallback])
+
+  useEffect(()=>{
+    const autoPause = () => {
+      const ctx = pauseCtx.current
+      if (ctx.settings || ctx.summaryOpen || ctx.dnf || ctx.resetting || ctx.fallback) return
+      if (!ctx.running) return
+      controls.releaseMouse()
+      clearReaction()
+      if (ctx.driving) {
+        autoPausedRef.current = false
+        const stats = statsGetter.current?.()
+        if (stats && hasRealDriveStats(stats, 'Paused')) {
+          setSummaryData({...stats,outcome:'Paused',reactionsMs:[...reactionsRef.current]})
+        }
+        setPaused(true)
+      } else {
+        autoPausedRef.current = true
+        setAutoplay(false)
+      }
+      setCountdown(0)
+    }
+    const autoResume = () => {
+      if (!autoPausedRef.current || document.hidden || !document.hasFocus()) return
+      const ctx = pauseCtx.current
+      if (ctx.driving || ctx.running || ctx.settings || ctx.summaryOpen || ctx.dnf || ctx.resetting || ctx.fallback) {
+        autoPausedRef.current = false
+        return
+      }
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        autoPausedRef.current = false
+        return
+      }
+      autoPausedRef.current = false
+      setAutoplay(true)
+      setCountdown(0)
+    }
+    const onVisibility = () => {
+      if (document.hidden) autoPause()
+      else autoResume()
+    }
+    document.addEventListener('visibilitychange',onVisibility)
+    window.addEventListener('blur',autoPause)
+    window.addEventListener('focus',autoResume)
+    window.addEventListener('pagehide',autoPause)
+    return ()=>{
+      document.removeEventListener('visibilitychange',onVisibility)
+      window.removeEventListener('blur',autoPause)
+      window.removeEventListener('focus',autoResume)
+      window.removeEventListener('pagehide',autoPause)
+    }
+  },[controls])
+
   useEffect(() => {
     const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
-    const sync = () => setAutoplay(!motion.matches)
-    sync()
-    motion.addEventListener('change', sync)
-    return () => motion.removeEventListener('change', sync)
+    const init = () => {
+      if (!motion.matches && !document.hidden && document.hasFocus()) setAutoplay(true)
+    }
+    const onChange = () => {
+      if (motion.matches) setAutoplay(false)
+    }
+    init()
+    motion.addEventListener('change', onChange)
+    return () => motion.removeEventListener('change', onChange)
   }, [])
 
   useEffect(() => {
@@ -258,10 +336,16 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
           let last = 0, frame = 0, weather = 0, residue = 0
           let lineWater = 0, standingWater = 0
           const draw = (time:number) => {
+            if (document.hidden) {
+              last = 0
+              frame = 0
+              return
+            }
             const moving = element.dataset.playing === 'true'
             const isDnf = element.dataset.dnf === 'true'
             const realElapsed = last ? Math.min(.1,Math.max(0,time-last)/1000) : 0
-            const rawElapsed = (moving || isDnf) && last ? Math.max(0,time-last)/1000 : 0
+            // Clamp elapsed time so tab suspension or stalls can never inflate lap timers.
+            const rawElapsed = (moving || isDnf) && last ? Math.min(.1,Math.max(0,time-last)/1000) : 0
             const elapsed = moving ? rawElapsed : 0
             const dt = Math.min(elapsed,element.dataset.driving==='true' ? .15 : .033)
             last=time
@@ -337,16 +421,35 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
             frame = moving || telemetry?.animating || weatherActive || themeTransitioning ? requestAnimationFrame(draw) : 0
           }
           const wake = () => {
+            if (document.hidden) {
+              last = 0
+              return
+            }
             if (!frame) {
               last=performance.now()
               frame=requestAnimationFrame(draw)
             }
           }
+          const resetClock = () => {
+            if (document.hidden) {
+              last = 0
+              if (frame) {
+                cancelAnimationFrame(frame)
+                frame = 0
+              }
+            } else {
+              last = 0
+              wake()
+            }
+          }
+          const onBlur = () => { last = 0 }
           const observer = new MutationObserver(wake)
           observer.observe(element,{attributes:true,attributeFilter:['data-playing','data-dnf','data-dark','data-rain','data-driving','data-reset']})
           // Coalesce resize events with the next frame, including when paused.
           const resize = new ResizeObserver(wake)
           resize.observe(element)
+          document.addEventListener('visibilitychange',resetClock)
+          window.addEventListener('blur',onBlur)
           document.documentElement.addEventListener('transitionstart',wake)
           document.documentElement.addEventListener('transitionend',wake)
           cleanup=()=>{
@@ -354,6 +457,8 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
             cancelAnimationFrame(frame)
             observer.disconnect()
             resize.disconnect()
+            document.removeEventListener('visibilitychange',resetClock)
+            window.removeEventListener('blur',onBlur)
             document.documentElement.removeEventListener('transitionstart',wake)
             document.documentElement.removeEventListener('transitionend',wake)
             race.dispose()
@@ -533,12 +638,15 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
           setSettings(open)
           setCountdown(!open && !summaryOpen && running ? 1 : 0)
         }} toggle={()=>{
-          if (fullscreen) void expand()
+          autoPausedRef.current = false
           clearReaction()
           if (driving) {
             // Snapshot stats before circuit.ts resets on switching Drive off.
-            captureSummary('Ended')
-            setEndedSummary(true)
+            const stats = statsGetter.current?.()
+            if (stats && hasRealDriveStats(stats, 'Ended')) {
+              setSummaryData({...stats,outcome:'Ended',reactionsMs:[...reactionsRef.current]})
+              setEndedSummary(true)
+            }
           } else {
             reactionsRef.current = []
             setSummaryData(null)

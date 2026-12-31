@@ -8,7 +8,7 @@ export function clock(seconds:number) {
 }
 
 type Telemetry = {
-  speed:number, rollingSpeed:number, lap:number, lapTime:number, lastLap:number, damage:number
+  speed:number, rollingSpeed:number, lap:number, lapTime:number, lastLap:number, bestLap:number|null, damage:number
 }
 export type Instruments = { update:(driver:Telemetry)=>void }
 
@@ -17,6 +17,7 @@ export default function RaceInstruments({ref,reactionMs=null}:{ref:Ref<Instrumen
   const lap = useRef<HTMLSpanElement>(null)
   const time = useRef<HTMLSpanElement>(null)
   const status = useRef<HTMLSpanElement>(null)
+  const best = useRef<HTMLSpanElement>(null)
   const last = useRef<HTMLSpanElement>(null)
 
   // Keep frame-by-frame updates out of the portfolio's React render cycle.
@@ -30,7 +31,9 @@ export default function RaceInstruments({ref,reactionMs=null}:{ref:Ref<Instrumen
       write(lap.current,'Lap '+driver.lap)
       const percent = Math.floor(driver.damage*100)
       write(status.current,'Damage '+percent+'%'+(driver.damage>=.5?' · Retired':''))
-      write(last.current,driver.lastLap ? 'Last '+clock(driver.lastLap) : '')
+      write(best.current,driver.bestLap !== null && driver.bestLap > 0 ? 'Best '+clock(driver.bestLap) : '')
+      // Show the previous lap only for 5 seconds after starting a new lap (never on Lap 1).
+      write(last.current,driver.lap > 1 && driver.lastLap > 0 && driver.lapTime < 5 ? 'Last '+clock(driver.lastLap) : '')
     }
   }),[])
   const tier = reactionMs===null ? undefined : reactionMs<250 ? 'fast' : reactionMs<450 ? 'ok' : 'slow'
@@ -39,6 +42,7 @@ export default function RaceInstruments({ref,reactionMs=null}:{ref:Ref<Instrumen
     <div><span className={styles.lap} ref={lap}>Lap 1</span> <span ref={time}>0:00.00</span></div>
     <span className={styles.status} ref={status} role="status">Damage 0%</span>
     {reactionMs!==null && <span className={styles.reactionLine} data-tier={tier} role="status" aria-live="polite">Reaction {reactionMs} ms</span>}
+    <span className={styles.bestLapLine} ref={best}/>
     <span ref={last}/>
   </div>
 }

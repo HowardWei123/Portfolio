@@ -80,7 +80,7 @@ export default function DrivingPanel({controls, active, playing, toggle, onSetti
         <button aria-pressed={rain} onClick={toggleRain}>Rain {rain?'✓':''}</button>
         <button onClick={()=>{reset();dialog.current?.close()}}>Reset</button>
         {hasSummary && <button onClick={()=>{dialog.current?.close();openSummary()}}>Summary</button>}
-        {active && <button onClick={()=>{dialog.current?.close();expand()}}>{fullscreen?'Exit fullscreen':'Fullscreen'}</button>}
+        <button onClick={()=>{dialog.current?.close();expand()}}>{fullscreen?'Exit fullscreen':'Fullscreen'}</button>
       </div>
       {active && <>
         <label className={styles.inputChoice}>Driving Input

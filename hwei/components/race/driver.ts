@@ -131,6 +131,7 @@ export class Driver {
   private pull = 0
   steering = 0
   straightMode = false
+  rearAeroOpen = false
   get retired() { return this.damage>=.5 }
   get stopped() { return this.retired && this.speed===0 && this.spin===0 }
   get wheelAngle() { return this.steering*.46/(1+(this.speed/36)**2) }
@@ -197,7 +198,7 @@ export class Driver {
     const latUsed = Math.min(limit*.94,latDemand)
     const latG = latUsed/9.81
     const remainingLongGrip = Math.sqrt(Math.max(0,limit*limit-latUsed*latUsed))*Math.cos(this.wheelAngle)
-    const dragMult = this.straightMode ? .86 : 1
+    const dragMult = !this.straightMode ? 1 : this.rearAeroOpen ? .86 : .94
     const drag = .00105*dragMult*(1+.45*this.damage)*speed**2 + .14*latG*(speed/80)
     // Lift-off engine braking / MGU-K harvest plus cornering scrub so lifting off
     // in a 260–300 km/h bend yields ~1.0–1.5 G without penalizing full throttle.

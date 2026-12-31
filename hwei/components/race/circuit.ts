@@ -2265,21 +2265,23 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
   }
 
   // Straight-Mode (SM) activation lines across the asphalt + cantilevered SM boards
-  // hovering over the side of the track (above catch fence, below floodlights).
+  // styled identically to the standard (non-100 m) braking meter boards.
   const smCanvas = document.createElement('canvas')
   smCanvas.width = 256
   smCanvas.height = 140
   const smCtx = smCanvas.getContext('2d')!
-  smCtx.fillStyle = '#092452'
+  smCtx.fillStyle = '#091529'
   smCtx.fillRect(0,0,smCanvas.width,smCanvas.height)
-  smCtx.strokeStyle = '#3aa0ff'
-  smCtx.lineWidth = 14
+  smCtx.strokeStyle = '#ffffff'
+  smCtx.lineWidth = 10
   smCtx.strokeRect(7,7,smCanvas.width-14,smCanvas.height-14)
+  smCtx.fillStyle = '#1f64d8'
+  smCtx.fillRect(12,12,smCanvas.width-24,18)
   smCtx.fillStyle = '#ffffff'
-  smCtx.font = '900 84px Arial, Helvetica, sans-serif'
+  smCtx.font = '900 88px Arial, Helvetica, sans-serif'
   smCtx.textAlign = 'center'
   smCtx.textBaseline = 'middle'
-  smCtx.fillText('SM',smCanvas.width/2,smCanvas.height/2+4)
+  smCtx.fillText('SM',smCanvas.width/2,smCanvas.height/2+11)
   const smTex = new T.CanvasTexture(smCanvas)
   smTex.colorSpace = T.SRGBColorSpace
   smTex.anisotropy = Math.min(8,renderer.capabilities.getMaxAnisotropy())
@@ -2378,7 +2380,10 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
     const previous = distance
     let speed:number
     if (driver && input) {
-      if (input.brake) driver.straightMode = false
+      if (input.brake) {
+        driver.straightMode = false
+        driver.rearAeroOpen = false
+      }
       driver.step(input,dt,carWet)
       distance = driver.station
       speed = driver.speed
@@ -2517,8 +2522,13 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
     setWeather(lineWater,flash)
     const braking = input ? input.brake>0 : !launching && speedAt(distance+3,carWet)<speedAt(distance,carWet)-.05
     const straight = aero.update(distance,braking,travel>=0)
-    if (driver) driver.straightMode = straight
-    setAero(straight ? 1 : 0,dt)
+    // In rain/wet conditions only the front wing enters straight mode; the rear wing stays closed.
+    const rearStraight = straight && rain <= .005 && lineWater <= .25
+    if (driver) {
+      driver.straightMode = straight
+      driver.rearAeroOpen = rearStraight
+    }
+    setAero(straight ? 1 : 0,dt,rearStraight ? 1 : 0)
     const twilight = Math.min(1,phase*3,(1-phase)*3)
     fog.color.copy(day).lerp(night,phase).lerp(dusk,twilight)
     fog.far=330-165*rain
@@ -2566,6 +2576,7 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
       rollingSpeed:driver?.rollingSpeed ?? speed,
       damage:driver?.damage ?? 0,
       lap,lapTime,lastLap,
+      bestLap:lapTimes.length ? Math.min(...lapTimes) : null,
       dnf:triggeredDnf,
       markers,
       animating,

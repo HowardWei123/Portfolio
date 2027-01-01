@@ -1,4 +1,5 @@
 import { useImperativeHandle, useRef, type Ref } from 'react'
+import { formatDamageCost } from './raceDamage'
 import styles from './RaceBanner.module.css'
 
 export function clock(seconds:number) {
@@ -18,7 +19,7 @@ export type SectorTimes = [number|null,number|null,number|null]
 export type SectorStates = [SectorState,SectorState,SectorState]
 
 type Telemetry = {
-  speed:number, rollingSpeed:number, lap:number, lapTime:number, lastLap:number, bestLap:number|null, damage:number
+  speed:number, rollingSpeed:number, lap:number, lapTime:number, lastLap:number, bestLap:number|null, damageCost:number, retired?:boolean
   sector:0|1|2, sectorElapsed:number
   sectors:SectorTimes, sectorStates:SectorStates
   lastSectors:SectorTimes, lastSectorStates:SectorStates
@@ -59,8 +60,7 @@ export default function RaceInstruments({ref,reactionMs=null}:{ref:Ref<Instrumen
         write(el,label)
         if (el.dataset.state!==state) el.dataset.state=state
       }
-      const percent = Math.floor(driver.damage*100)
-      write(status.current,'Damage '+percent+'%'+(driver.damage>=.5?' · Retired':''))
+      write(status.current,'Damage '+formatDamageCost(driver.damageCost,true)+(driver.retired?' · Retired':''))
       write(best.current,driver.bestLap !== null && driver.bestLap > 0 ? 'Best '+clock(driver.bestLap) : '')
       // Show the previous lap only for 5 seconds after starting a new lap (never on Lap 1).
       write(last.current,showLast ? 'Last '+clock(driver.lastLap) : '')
@@ -75,7 +75,7 @@ export default function RaceInstruments({ref,reactionMs=null}:{ref:Ref<Instrumen
       <span className={styles.sector}><em>S2</em> <b ref={sector2} data-state="none">--.---</b></span>
       <span className={styles.sector}><em>S3</em> <b ref={sector3} data-state="none">--.---</b></span>
     </div>
-    <span className={styles.status} ref={status} role="status">Damage 0%</span>
+    <span className={styles.status} ref={status} role="status">Damage $0</span>
     {reactionMs!==null && <span className={styles.reactionLine} data-tier={tier} role="status" aria-live="polite">Reaction {reactionMs} ms</span>}
     <span className={styles.bestLapLine} ref={best}/>
     <span ref={last}/>

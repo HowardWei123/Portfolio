@@ -5,7 +5,7 @@ import type { DriveInput } from './driveControls'
 type Panel = { start:Vector2, tangent:Vector2, normal:Vector2, span:number }
 export type Contact = {
   position:Vector2, severity:number, normal:Vector2, along:number, side:number, slide:number
-  lateral:boolean, wheelFirst:boolean
+  lateral:boolean, wheelFirst:boolean, scrape?:boolean
 }
 // Sample both shoulders of each tyre, in addition to the wing endplates.
 const footprint = [[2.73,.89],[1.98,.905],[1.42,.905],[-1.42,.935],[-1.98,.935],[-2.2,.69]]
@@ -122,19 +122,39 @@ export class Driver {
   yaw:number
   velocity = new Vector2()
   spin = 0
-  damage = 0
+  damageCost = 0
+  retired = false
   impact?:Contact
   readonly contacts:Contact[] = []
+  private frontAeroLoss = 0
+  private rearAeroLoss = 0
   private aeroLoss = 0
   private powerLoss = 0
   private suspensionLoss = 0
+  private brakeLoss = 0
+  private dragLoss = 0
   private pull = 0
   steering = 0
   straightMode = false
   rearAeroOpen = false
-  get retired() { return this.damage>=.5 }
   get stopped() { return this.retired && this.speed===0 && this.spin===0 }
   get wheelAngle() { return this.steering*.46/(1+(this.speed/36)**2) }
+
+  applyDamage(state:{
+    cost:number, critical:boolean, frontAeroLoss:number, rearAeroLoss:number,
+    aeroLoss:number, powerLoss:number, suspensionLoss:number, brakeLoss:number, dragLoss:number, pull:number
+  }) {
+    this.damageCost = state.cost
+    this.retired = state.critical
+    this.frontAeroLoss = state.frontAeroLoss
+    this.rearAeroLoss = state.rearAeroLoss
+    this.aeroLoss = state.aeroLoss
+    this.powerLoss = state.powerLoss
+    this.suspensionLoss = state.suspensionLoss
+    this.brakeLoss = state.brakeLoss
+    this.dragLoss = state.dragLoss
+    this.pull = state.pull
+  }
   private progress:number
   private started = false
   private reverseHold = 0
@@ -199,13 +219,13 @@ export class Driver {
     const latG = latUsed/9.81
     const remainingLongGrip = Math.sqrt(Math.max(0,limit*limit-latUsed*latUsed))*Math.cos(this.wheelAngle)
     const dragMult = !this.straightMode ? 1 : this.rearAeroOpen ? .86 : .94
-    const drag = .00105*dragMult*(1+.45*this.damage)*speed**2 + .14*latG*(speed/80)
+    const drag = .00105*dragMult*(1+this.dragLoss)*speed**2 + .14*latG*(speed/80)
     // Lift-off engine braking / MGU-K harvest plus cornering scrub so lifting off
     // in a 260–300 km/h bend yields ~1.0–1.5 G without penalizing full throttle.
     const liftOff = !reverse && !this.retired ? 1-gas : 0
     const engineBrake = liftOff*(1.0+.00025*dragMult*speed*speed+.68*latG)
     // Calibrated so dry straight-line braking from 350 to 0 km/h takes ~4.0 ± 0.2 s.
-    const maxBrake = (14.8+.0021*speed*speed)*braking*traction
+    const maxBrake = (14.8+.0021*speed*speed)*braking*traction*(1-this.brakeLoss)
     const appliedBrake = Math.min(maxBrake,remainingLongGrip)
     const resistance = .55+3*this.suspensionLoss+drag+engineBrake
       + (this.retired ? 6 : 0) + appliedBrake
@@ -215,11 +235,13 @@ export class Driver {
     if (!this.started && !this.speed) return
     this.started = true
 
-    // Tyre grip opposes sideways slip. Steering changes world yaw only.
+    // Tyre grip opposes sideways slip. Front/rear aero loss makes steering sluggish or twitchy at speed.
     const slip = this.velocity.dot(lateral)
     this.velocity.addScaledVector(lateral,-MathUtils.clamp(slip,-limit*dt,limit*dt))
-    const rate = Math.min(Math.abs(longitudinal)*(mouseSteering ? .132 : .105),mouseSteering ? 2.15 : 1.8,limit/Math.max(speed,1))
-    this.yaw += (this.spin + this.steering*rate*Math.sign(longitudinal))*dt
+    const turnScale = 1 - .38*this.frontAeroLoss*load
+    const rearSlide = this.rearAeroLoss*load*this.steering*.55*Math.sign(longitudinal)
+    const rate = Math.min(Math.abs(longitudinal)*(mouseSteering ? .132 : .105),mouseSteering ? 2.15 : 1.8,limit/Math.max(speed,1))*turnScale
+    this.yaw += (this.spin + this.steering*rate*Math.sign(longitudinal) + rearSlide)*dt
     this.spin *= Math.exp(-2.2*grip*dt)
     this.position.addScaledVector(this.velocity,dt)
 
@@ -261,25 +283,13 @@ export class Driver {
         const dv = Math.min(absTan,dragRate*dt)
         this.velocity.addScaledVector(tangent,-Math.sign(tanSpeed)*dv)
         this.spin *= Math.exp(-3.2*dt)
-        if (absTan>12) {
-          const intensity = Math.min(1.6,absTan/55)
-          const scrapeDmg = (.12+.34*intensity*intensity)*dt
-          if (wheelFirst) {
-            this.suspensionLoss = Math.min(1,this.suspensionLoss+scrapeDmg*.95)
-            this.pull = MathUtils.clamp(this.pull+side*scrapeDmg*.45,-.7,.7)
-          }
-          this.powerLoss = Math.min(.8,this.powerLoss+scrapeDmg*.35)
-          this.damage = Math.min(1,Math.max(this.damage+scrapeDmg,
-            .45*this.suspensionLoss+.3*this.powerLoss+.55*this.aeroLoss))
-          if (this.scrapeCooldown<=0) {
-            this.scrapeCooldown = .12
-            const maxScrape = this.damage<.45 ? 9 : 13
-            const scrapeSeverity = Math.max(closing,Math.min(maxScrape,3.2+absTan*.12))
-            const contact:Contact = {position,severity:scrapeSeverity,normal,along,wheelFirst,
-              side,slide:normal.cross(this.velocity),lateral:isLateral}
-            if (scrapeSeverity>(this.impact?.severity ?? 0)) this.impact = contact
-            this.contacts.push(contact)
-          }
+        if (absTan>12 && this.scrapeCooldown<=0) {
+          this.scrapeCooldown = .12
+          const scrapeSeverity = Math.max(closing,Math.min(8.5,3.2+absTan*.12))
+          const contact:Contact = {position,severity:scrapeSeverity,normal,along,wheelFirst,
+            side,slide:normal.cross(this.velocity),lateral:isLateral,scrape:true}
+          if (scrapeSeverity>(this.impact?.severity ?? 0)) this.impact = contact
+          this.contacts.push(contact)
         }
       }
       if (closing>1) {
@@ -287,7 +297,6 @@ export class Driver {
           side,slide:normal.cross(this.velocity),lateral:isLateral}
         if (closing>(this.impact?.severity ?? 0)) this.impact = contact
         if (closing>2) this.contacts.push(contact)
-        if (closing>4 || (wheelFirst && closing>2.2 && absTan>25)) this.recordDamage(contact)
       }
     }
 
@@ -302,25 +311,5 @@ export class Driver {
     this.station = MathUtils.euclideanModulo(s,length)
     this.offset = this.position.clone().sub(xz(point(s))).dot(xz(right(s)))
     this.progress = s
-  }
-
-  private recordDamage({severity,along,lateral,side,wheelFirst}:Contact) {
-    const energy = ((severity-4)/23)**2
-    const rear = along<0
-    // A scraped wing can be repaired. A bent upright or broken body panel ends the run.
-    const wheelHit = wheelFirst || severity>=15
-    const chassisHit = severity>=(lateral ? 13 : 15)
-    if (wheelHit) {
-      const loss = Math.min(1,.08+energy*(lateral ? 1.6 : .65))
-      this.suspensionLoss = Math.min(1,this.suspensionLoss+loss)
-      this.pull = MathUtils.clamp(this.pull+side*loss*(along>0 ? .85 : .55),-.7,.7)
-    }
-    this.powerLoss = Math.min(.8,this.powerLoss+energy*(rear ? .85 : lateral ? .5 : .12))
-    if (severity>=8) {
-      const loss = lateral ? .1 : rear ? .32 : .23
-      this.aeroLoss = Math.max(this.aeroLoss,loss)
-    }
-    this.damage = Math.min(1,Math.max(wheelHit || chassisHit ? .5 : 0,this.damage+energy,
-      .45*this.suspensionLoss+.3*this.powerLoss+.55*this.aeroLoss))
   }
 }

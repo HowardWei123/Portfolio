@@ -3,7 +3,7 @@ import Racer from './Racer'
 import DrivingPanel from './DrivingPanel'
 import RaceInstruments, { clock, type Instruments } from './RaceInstruments'
 import { DriveControls } from './driveControls'
-import type { DamageItem } from './raceDamage'
+import { formatDamageCost, type DamageItem } from './raceDamage'
 import SessionSummary, { type SessionStats, type SessionSummaryData } from './SessionSummary'
 import styles from './RaceBanner.module.css'
 
@@ -47,7 +47,7 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
   const [summaryData,setSummaryData] = useState<SessionSummaryData|null>(null)
   const [summaryOpen,setSummaryOpen] = useState(false)
   const [endedSummary,setEndedSummary] = useState(false)
-  const [dnf,setDnf] = useState<{lap:number,time:number,damage:number,items:DamageItem[]}|null>(null)
+  const [dnf,setDnf] = useState<{lap:number,time:number,damageCost:number,items:DamageItem[]}|null>(null)
   const [hoveredMarker,setHoveredMarker] = useState<string|null>(null)
   const [pinnedMarker,setPinnedMarker] = useState<string|null>(null)
   const activeMarker = hoveredMarker ?? pinnedMarker
@@ -73,7 +73,7 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
       stats.lapTime > 0 ||
       stats.laps.length > 0 ||
       stats.wallHits > 0 ||
-      stats.damagePct > 0
+      stats.damageCost > 0
     )
   }
 
@@ -434,7 +434,7 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
                 dnfItems:telemetry.dnf,
               })
               setDnf({lap:telemetry.lap,time:telemetry.lapTime,
-                damage:Math.floor(telemetry.damage*100),items:telemetry.dnf})
+                damageCost:telemetry.damageCost,items:telemetry.dnf})
             }
             if (telemetry?.markers) {
               for (const m of telemetry.markers) {
@@ -598,7 +598,7 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
               data-status={item.status}
               data-active={activeMarker===item.id}
               data-visible="false"
-              aria-label={`${item.label} — ${item.status}`}
+              aria-label={`${item.label} — ${formatDamageCost(item.cost)} — ${item.status}`}
               onMouseEnter={()=>setHoveredMarker(item.id)}
               onMouseLeave={()=>setHoveredMarker(prev=>prev===item.id?null:prev)}
               onFocus={()=>setHoveredMarker(item.id)}
@@ -613,6 +613,7 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
               </svg>
               <span className={styles.markerTip}>
                 <span className={styles.markerTipLabel}>{item.label}</span>
+                <span className={styles.markerTipCost}>{formatDamageCost(item.cost,true)}</span>
                 <span className={styles.markerTipStatus}>{item.status}</span>
               </span>
             </button>
@@ -626,11 +627,8 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
             </div>
             <div className={styles.resultDamage}>
               <div className={styles.resultDamageRow}>
-                <span>Damage</span>
-                <b>{dnf.damage}%</b>
-              </div>
-              <div className={styles.resultBar} aria-hidden="true">
-                <i style={{width:`${Math.min(100,Math.max(0,dnf.damage))}%`}}/>
+                <span>Total Damage</span>
+                <b>{formatDamageCost(dnf.damageCost)}</b>
               </div>
             </div>
             <div className={styles.resultCounts}>

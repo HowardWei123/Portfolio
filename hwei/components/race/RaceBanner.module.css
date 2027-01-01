@@ -233,8 +233,8 @@
 }
 .instruments .sector b[data-state=active] { color: white }
 .instruments .sector b[data-state=none] { color: #8da6c2 }
-.instruments .sector b[data-state=first] { color: #7ce38b }
-.instruments .sector b[data-state=best] { color: #c77dff }
+.instruments .sector b[data-state=first],
+.instruments .sector b[data-state=best] { color: #7ce38b }
 .instruments .sector b[data-state=slower] { color: #ffd43b }
 .status { color: #ffdda8 }
 .bestLapLine { color: #7ce38b; font-weight: 700 }
@@ -473,6 +473,12 @@
   transition: opacity .15s ease;
 }
 .markerTipLabel { font-weight: 600; letter-spacing: .01em }
+.markerTipCost {
+  font-size: 10px;
+  font-weight: 700;
+  color: #cfe0f5;
+  font-variant-numeric: tabular-nums;
+}
 .markerTipStatus {
   font-size: 9.5px;
   font-weight: 800;
@@ -543,18 +549,6 @@
   font-weight: 600;
 }
 .resultDamageRow b { color: #ffffff; font-weight: 750 }
-.resultBar {
-  height: 4px;
-  border-radius: 999px;
-  background: #ffffff22;
-  overflow: hidden;
-}
-.resultBar i {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: linear-gradient(90deg, #f5c542 0%, #ff9f43 55%, #ff5c6c 100%);
-}
 .resultCounts {
   display: flex;
   flex-wrap: wrap;
@@ -704,12 +698,12 @@
 }
 .lapSectorRow span[data-best=true],
 .summarySector strong[data-best=true] {
-  color: #7b2cbf;
+  color: #1b8a3c;
   font-weight: 700;
 }
 [data-theme=dark] .lapSectorRow span[data-best=true],
 [data-theme=dark] .summarySector strong[data-best=true] {
-  color: #c77dff;
+  color: #7ce38b;
 }
 .summarySectors {
   display: grid;
@@ -848,6 +842,57 @@
   flex-shrink: 0;
   background: var(--status-color);
 }
+.damageRight {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+.damageCost {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.damageInternal {
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  color: var(--muted);
+  background: #00000010;
+  border-radius: 4px;
+  padding: 1px 4px;
+}
+[data-theme=dark] .damageInternal { background: #ffffff14 }
+.damageCritical {
+  font-size: 9px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: .05em;
+  color: #e03131;
+  background: #e0313118;
+  border-radius: 4px;
+  padding: 1px 4px;
+}
+[data-theme=dark] .damageCritical { color: #ff6b7a; background: #ff5c6c24 }
+.damageTotal {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+  padding: 8px 11px;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  background: #00000008;
+}
+[data-theme=dark] .damageTotal { background: #ffffff08 }
+.damageTotal span { font-weight: 600; color: var(--muted) }
+.damageTotal strong { font-weight: 800; color: var(--ink) }
 .damageBadge {
   font-size: 10px;
   font-weight: 800;

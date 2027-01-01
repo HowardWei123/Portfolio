@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import type { DamageItem } from './raceDamage'
+import { formatDamageCost, type DamageItem } from './raceDamage'
 import { clock, sectorClock, type SectorTimes } from './RaceInstruments'
 import styles from './RaceBanner.module.css'
 
@@ -14,7 +14,8 @@ export type SessionStats = {
   currentSectors: SectorTimes
   topSpeedKmh: number
   distanceKm: number
-  damagePct: number
+  damageCost: number
+  damageItems?: DamageItem[]
   wallHits: number
 }
 
@@ -76,8 +77,8 @@ export default function SessionSummary({
               <strong>{data.distanceKm.toFixed(2)} km</strong>
             </div>
             <div className={styles.summaryStat}>
-              <small>Damage</small>
-              <strong>{data.damagePct}%</strong>
+              <small>Damage Cost</small>
+              <strong>{formatDamageCost(data.damageCost)}</strong>
             </div>
             <div className={styles.summaryStat}>
               <small>{data.mode === 'Drive' ? 'Wall Hits' : 'Mode'}</small>
@@ -173,35 +174,49 @@ export default function SessionSummary({
             )}
           </div>
 
-          {data.dnfItems && data.dnfItems.length > 0 && (
-            <div className={styles.summarySection}>
-              <div className={styles.summarySectionHead}>
-                <h3>Damage Report</h3>
-                <div className={styles.summaryCounts}>
-                  {(['lost', 'broken', 'damaged'] as const).map(status => {
-                    const count = data.dnfItems!.filter(i => i.status === status).length
-                    if (!count) return null
-                    return (
-                      <span key={status} className={styles.summaryCount} data-status={status}>
-                        <i aria-hidden="true" />{count} {status}
+          {(() => {
+            const reportItems = data.dnfItems ?? data.damageItems ?? []
+            if (reportItems.length === 0) return null
+            const reportTotal = reportItems.reduce((sum, item) => sum + item.cost, 0)
+            return (
+              <div className={styles.summarySection}>
+                <div className={styles.summarySectionHead}>
+                  <h3>Damage Report</h3>
+                  <div className={styles.summaryCounts}>
+                    {(['lost', 'broken', 'damaged'] as const).map(status => {
+                      const count = reportItems.filter(i => i.status === status).length
+                      if (!count) return null
+                      return (
+                        <span key={status} className={styles.summaryCount} data-status={status}>
+                          <i aria-hidden="true" />{count} {status}
+                        </span>
+                      )
+                    })}
+                  </div>
+                </div>
+                <ul className={styles.damageList}>
+                  {reportItems.map(item => (
+                    <li key={item.id} className={styles.damageRow} data-status={item.status}>
+                      <span className={styles.damagePart}>
+                        <i className={styles.damageDot} aria-hidden="true" />
+                        {item.label}
+                        {item.internal && <span className={styles.damageInternal}>Internal</span>}
+                        {item.critical && <span className={styles.damageCritical}>DNF</span>}
                       </span>
-                    )
-                  })}
+                      <span className={styles.damageRight}>
+                        <span className={styles.damageCost}>{formatDamageCost(item.cost)}</span>
+                        <span className={styles.damageBadge}>{item.status}</span>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                <div className={styles.damageTotal}>
+                  <span>Total Damage Cost</span>
+                  <strong>{formatDamageCost(reportTotal || data.damageCost)}</strong>
                 </div>
               </div>
-              <ul className={styles.damageList}>
-                {data.dnfItems.map(item => (
-                  <li key={item.id} className={styles.damageRow} data-status={item.status}>
-                    <span className={styles.damagePart}>
-                      <i className={styles.damageDot} aria-hidden="true" />
-                      {item.label}
-                    </span>
-                    <span className={styles.damageBadge}>{item.status}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
+            )
+          })()}
 
           <button onClick={() => dialog.current?.close()}>Close</button>
         </>

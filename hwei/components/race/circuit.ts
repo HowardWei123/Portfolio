@@ -2519,7 +2519,8 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
       : -Math.atan(3.4*carHeading(distance-2,carWet).cross(carHeading(distance+2,carWet)).y/4)
     const impact = updateSuspension(distance,(driver?.rollingSpeed ?? speed)*dt,dt,carWet,steering,driver && {target,direction,speed})
     const debrisDt = reported ? Math.min(elapsed,.05) : dt
-    damage.update(debrisDt,target,driver?.contacts,driver?.retired ? speed : undefined,driver?.damage ?? 0)
+    const damageState = damage.update(debrisDt,target,driver?.contacts,driver?.retired ? speed : undefined)
+    if (driver) driver.applyDamage(damageState)
 
     const width = canvas.clientWidth
     const height = canvas.clientHeight
@@ -2650,7 +2651,8 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
     return {
       speed,
       rollingSpeed:driver?.rollingSpeed ?? speed,
-      damage:driver?.damage ?? 0,
+      damageCost:driver?.damageCost ?? 0,
+      retired:driver?.retired ?? false,
       lap,lapTime,lastLap,
       bestLap:lapTimes.length ? Math.min(...lapTimes) : null,
       sector,
@@ -2703,7 +2705,8 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
       currentSectors: [...currentSectors] as SectorTriple,
       topSpeedKmh: topSpeed*3.6,
       distanceKm: totalDistance/1000,
-      damagePct: Math.floor((driver?.damage ?? 0)*100),
+      damageCost: driver?.damageCost ?? 0,
+      damageItems: damage.items(),
       wallHits,
     }
   }

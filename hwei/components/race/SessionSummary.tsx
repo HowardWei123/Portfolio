@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import type { DamageItem } from './raceDamage'
-import { clock } from './RaceInstruments'
+import { clock, sectorClock, type SectorTimes } from './RaceInstruments'
 import styles from './RaceBanner.module.css'
 
 export type SessionStats = {
@@ -9,6 +9,9 @@ export type SessionStats = {
   lapTime: number
   laps: number[]
   bestLap: number | null
+  bestSectors: SectorTimes
+  lapSectors: SectorTimes[]
+  currentSectors: SectorTimes
   topSpeedKmh: number
   distanceKm: number
   damagePct: number
@@ -42,6 +45,10 @@ export default function SessionSummary({
     : null
   const avgReaction = data?.reactionsMs.length
     ? Math.round(data.reactionsMs.reduce((a, b) => a + b, 0) / data.reactionsMs.length)
+    : null
+  const hasBestSectors = Boolean(data?.bestSectors.some(s => s !== null))
+  const theoreticalBest = data && data.bestSectors[0] !== null && data.bestSectors[1] !== null && data.bestSectors[2] !== null
+    ? data.bestSectors[0] + data.bestSectors[1] + data.bestSectors[2]
     : null
 
   return (
@@ -88,25 +95,75 @@ export default function SessionSummary({
             </div>
           )}
 
+          {hasBestSectors && (
+            <div className={styles.summarySection}>
+              <div className={styles.summarySectionHead}>
+                <h3>Best Sectors</h3>
+                {theoreticalBest !== null && (
+                  <span className={styles.summaryTheoretical}>Theo {clock(theoreticalBest)}</span>
+                )}
+              </div>
+              <div className={styles.summarySectors}>
+                {data.bestSectors.map((sectorTime, i) => (
+                  <div key={i} className={styles.summarySector}>
+                    <small>S{i + 1}</small>
+                    <strong data-best={sectorTime !== null}>
+                      {sectorTime !== null ? sectorClock(sectorTime) : '--.---'}
+                    </strong>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className={styles.summarySection}>
             <h3>Lap Times</h3>
             {data.laps.length > 0 ? (
               <ul className={styles.lapList}>
                 {data.laps.map((time, idx) => {
                   const isBest = data.bestLap !== null && time === data.bestLap
+                  const splits = data.lapSectors[idx]
                   return (
                     <li key={idx} data-best={isBest}>
-                      <span>Lap {idx + 1}</span>
-                      <strong>
-                        {isBest && <em>Best</em>}
-                        {clock(time)}
-                      </strong>
+                      <div className={styles.lapRowMain}>
+                        <span>Lap {idx + 1}</span>
+                        <strong>
+                          {isBest && <em>Best</em>}
+                          {clock(time)}
+                        </strong>
+                      </div>
+                      {splits && (
+                        <div className={styles.lapSectorRow}>
+                          {splits.map((st, sIdx) => {
+                            const isBestSector = st !== null && data.bestSectors[sIdx] === st
+                            return (
+                              <span key={sIdx} data-best={isBestSector}>
+                                S{sIdx + 1} {st !== null ? sectorClock(st) : '--.---'}
+                              </span>
+                            )
+                          })}
+                        </div>
+                      )}
                     </li>
                   )
                 })}
                 <li className={styles.lapCurrent}>
-                  <span>Lap {data.lap} (in progress)</span>
-                  <strong>{clock(data.lapTime)}</strong>
+                  <div className={styles.lapRowMain}>
+                    <span>Lap {data.lap} (in progress)</span>
+                    <strong>{clock(data.lapTime)}</strong>
+                  </div>
+                  {data.currentSectors.some(s => s !== null) && (
+                    <div className={styles.lapSectorRow}>
+                      {data.currentSectors.map((st, sIdx) => {
+                        const isBestSector = st !== null && data.bestSectors[sIdx] === st
+                        return (
+                          <span key={sIdx} data-best={isBestSector}>
+                            S{sIdx + 1} {st !== null ? sectorClock(st) : '--.---'}
+                          </span>
+                        )
+                      })}
+                    </div>
+                  )}
                 </li>
               </ul>
             ) : (

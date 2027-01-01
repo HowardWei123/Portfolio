@@ -204,7 +204,14 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
   }
 
   useEffect(()=>{
-    const sync = ()=>setFullscreen(document.fullscreenElement===banner.current)
+    const sync = ()=>{
+      const active = document.fullscreenElement===banner.current
+      setFullscreen(active)
+      if (!active) {
+        const orientation = screen.orientation as ScreenOrientation & { unlock?:()=>void }
+        try { orientation?.unlock?.() } catch { /* unsupported */ }
+      }
+    }
     const escape = (event:KeyboardEvent)=>{
       if (event.key==='Escape' && !document.fullscreenElement && !settings) setFullscreen(false)
     }
@@ -216,16 +223,38 @@ export default function RaceBanner({ dark }: { dark: boolean }) {
     }
   },[settings])
 
+  useEffect(()=>{
+    const portrait = matchMedia('(pointer: coarse) and (orientation: portrait)')
+    const syncLandscape = ()=>controls.setForceLandscape(fullscreen && portrait.matches)
+    syncLandscape()
+    portrait.addEventListener('change',syncLandscape)
+    return ()=>{
+      portrait.removeEventListener('change',syncLandscape)
+      controls.setForceLandscape(false)
+    }
+  },[controls,fullscreen])
+
   async function expand() {
     const element = banner.current
     if (!element) return
+    const orientation = screen.orientation as ScreenOrientation & {
+      lock?:(orientation:string)=>Promise<void>
+      unlock?:()=>void
+    }
     if (fullscreen) {
+      try { orientation?.unlock?.() } catch { /* unsupported */ }
       if (document.fullscreenElement===element) await document.exitFullscreen()
       setFullscreen(false)
     } else {
-      // Fall back to filling the viewport on mobile browsers without fullscreen.
-      try { await element.requestFullscreen() }
-      catch { setFullscreen(true) }
+      // Fall back to CSS fullscreen on mobile browsers without native fullscreen (e.g., iOS Safari).
+      try {
+        await element.requestFullscreen()
+        if (matchMedia('(pointer: coarse)').matches) {
+          try { await orientation?.lock?.('landscape') } catch { /* CSS rotation handles portrait fallback */ }
+        }
+      } catch {
+        setFullscreen(true)
+      }
     }
   }
 

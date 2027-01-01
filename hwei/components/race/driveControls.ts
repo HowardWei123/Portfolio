@@ -1,10 +1,4 @@
-export type Source = 'WASD' | 'Arrows' | 'Touch' | 'Tilt' | 'Mouse' | 'Gamepad'
-
-export function gamepad() {
-  try {
-    return navigator.getGamepads?.().find(pad=>pad?.mapping==='standard')
-  } catch { return undefined }
-}
+export type Source = 'WASD' | 'Arrows' | 'Touch' | 'Tilt' | 'Mouse'
 
 export function devices():Source[] {
   const touch = navigator.maxTouchPoints>0 || matchMedia('(any-pointer: coarse)').matches
@@ -16,7 +10,6 @@ export function devices():Source[] {
   }
   if (fine || !touch) options.push('WASD','Arrows')
   if (fine) options.push('Mouse')
-  if (gamepad()) options.push('Gamepad')
   return options
 }
 
@@ -36,9 +29,16 @@ export class DriveControls {
   private tilt = 0
   private neutral?:number
   private orientation?:number
+  private forceLandscape = false
   private resetting = false
   held = new Map<string,Control>()
-  private ready = new Set<number>()
+
+  setForceLandscape(force:boolean) {
+    if (this.forceLandscape===force) return
+    this.forceLandscape = force
+    this.neutral = undefined
+    this.orientation = undefined
+  }
 
   configure(source:Source) {
     if (this.source===source) return
@@ -56,7 +56,6 @@ export class DriveControls {
     this.tilt = 0
     this.neutral = undefined
     this.held.clear()
-    this.ready.clear()
   }
 
   reset() {
@@ -84,7 +83,8 @@ export class DriveControls {
   listen() {
     const orient = ({beta,gamma}:DeviceOrientationEvent)=>{
       if (beta===null || gamma===null) return
-      const angle = screen.orientation?.angle ?? window.orientation ?? 0
+      const rawAngle = screen.orientation?.angle ?? window.orientation ?? 0
+      const angle = this.forceLandscape && (rawAngle===0 || rawAngle===180) ? 90 : rawAngle
       const roll = angle===90 ? beta : angle===270 || angle===-90 ? -beta : angle===180 ? -gamma : gamma
       if (angle!==this.orientation || this.neutral===undefined) {
         this.neutral = roll
@@ -124,18 +124,6 @@ export class DriveControls {
     if (this.resetting) {
       this.resetting = false
       return {steer:0,gas:0,brake:0,reset:true}
-    }
-    if (this.source==='Gamepad') {
-      const pad = document.hasFocus() && gamepad()
-      if (!pad) return {steer:0,gas:0,brake:0}
-      const axis = pad.axes[0] || 0
-      const stick = Math.sign(axis)*Math.max(0,Math.abs(axis)-.15)/.85
-      const steer = Number(pad.buttons[15]?.pressed ?? false)-Number(pad.buttons[14]?.pressed ?? false) || stick
-      const gas = pad.buttons[7]?.value || 0
-      const brake = pad.buttons[6]?.value || 0
-      if (gas<.05 && brake<.05) this.ready.add(pad.index)
-      const ready = this.ready.has(pad.index)
-      return {steer,gas:ready && gas>=.05 ? gas : 0,brake:ready && brake>=.05 ? brake : 0}
     }
     const pressed = new Set(this.held.values())
     const mouseSteering = this.source==='Mouse'

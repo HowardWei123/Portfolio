@@ -535,6 +535,37 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
   let lastResetToken = 0
   let lap = 1, lapTime = 0, lastLap = 0, progress = poleS
   let lapTimes:number[] = []
+  const sectorLength = length/3
+  type SectorState = 'none' | 'active' | 'first' | 'best' | 'slower'
+  type SectorTriple = [number|null,number|null,number|null]
+  type SectorStateTriple = [SectorState,SectorState,SectorState]
+  let sector:0|1|2 = 0
+  let sectorStartTime = 0
+  let currentSectors:SectorTriple = [null,null,null]
+  let sectorStates:SectorStateTriple = ['active','none','none']
+  let lastLapSectors:SectorTriple = [null,null,null]
+  let lastSectorStates:SectorStateTriple = ['none','none','none']
+  let bestSectors:SectorTriple = [null,null,null]
+  let lapSectors:SectorTriple[] = []
+  const recordSector = (index:0|1|2, time:number) => {
+    currentSectors[index] = time
+    const prevBest = bestSectors[index]
+    if (prevBest===null) {
+      bestSectors[index] = time
+      sectorStates[index] = 'first'
+    } else if (time<prevBest) {
+      bestSectors[index] = time
+      sectorStates[index] = 'best'
+    } else {
+      sectorStates[index] = 'slower'
+    }
+    if (index<2) sectorStates[index+1] = 'active'
+  }
+  const sampleLapPace = () => 1 + (Math.random()-Math.random())*.015
+  let targetLapPace = sampleLapPace()
+  let lapPace = targetLapPace
+  let sectorPhase = Math.random()*Math.PI*2
+  let cornerPhase = Math.random()*Math.PI*2
   let topSpeed = 0
   let totalDistance = 0
   let wallHits = 0
@@ -2361,6 +2392,17 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
       lap = 1
       lapTime = lastLap = elapsed = 0
       lapTimes = []
+      sector = 0
+      sectorStartTime = 0
+      currentSectors = [null,null,null]
+      sectorStates = ['active','none','none']
+      lastLapSectors = [null,null,null]
+      lastSectorStates = ['none','none','none']
+      bestSectors = [null,null,null]
+      lapSectors = []
+      lapPace = targetLapPace = sampleLapPace()
+      sectorPhase = Math.random()*Math.PI*2
+      cornerPhase = Math.random()*Math.PI*2
       topSpeed = 0
       totalDistance = 0
       wallHits = 0
@@ -2375,8 +2417,17 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
     // As standing water lingers off-line after the groove dries, the car
     // continues easing back onto the full dry line and pushing harder.
     const carWet = T.MathUtils.lerp(lineWater,standingWater,.4)
+    // Vary autopilot pace per lap and smoothly across sectors without changing manual driving.
+    if (!driver && dt>0) {
+      const progressNorm = progress/length
+      const rawPace = targetLapPace
+        + .004*Math.sin(progressNorm*Math.PI*2+sectorPhase)
+        + .0025*Math.sin(progressNorm*Math.PI*6+cornerPhase)
+      lapPace += (rawPace-lapPace)*(1-Math.exp(-dt/1.5))
+    }
+    const autoPace = driver ? 1 : lapPace
     // Standing start launch: accelerate briskly off the line until matching race pace.
-    const targetSpeed = speedAt(distance,carWet)
+    const targetSpeed = speedAt(distance,carWet)*autoPace
     const previous = distance
     let speed:number
     if (driver && input) {
@@ -2400,7 +2451,7 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
       speed = Math.min(launchSpeed, targetSpeed)
     } else {
       // Midpoint speed keeps braking distances consistent across frame rates.
-      speed = speedAt(advance(distance,targetSpeed*dt/2,carWet),carWet)
+      speed = speedAt(advance(distance,targetSpeed*dt/2,carWet),carWet)*autoPace
     }
     if (!driver && dt>0) distance = advance(distance,speed*dt,carWet)
     // Count wall time from lights out, even when waiting at the grid. Track
@@ -2416,13 +2467,38 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
       hitCooldown = .35
     }
     if (!driver?.retired) lapTime += elapsed
-    const finish = startLineS+lap*length
-    if (!driver?.retired && travel>0 && progress>=finish) {
-      const remainder = elapsed*(progress-finish)/travel
-      lastLap = lapTime-remainder
-      lapTimes.push(lastLap)
-      lapTime = remainder
-      lap++
+    if (!driver?.retired && travel>0) {
+      while (sector<2) {
+        const split = startLineS+(lap-1)*length+(sector+1)*sectorLength
+        if (progress<split) break
+        const remainder = elapsed*(progress-split)/travel
+        const splitAt = lapTime-remainder
+        recordSector(sector,Math.max(0,splitAt-sectorStartTime))
+        sectorStartTime = splitAt
+        sector = (sector+1) as 0|1|2
+      }
+      const finish = startLineS+lap*length
+      if (progress>=finish) {
+        const remainder = elapsed*(progress-finish)/travel
+        const finishedLapTime = lapTime-remainder
+        recordSector(2,Math.max(0,finishedLapTime-sectorStartTime))
+        lastLap = finishedLapTime
+        lapTimes.push(lastLap)
+        lapSectors.push([...currentSectors] as SectorTriple)
+        lastLapSectors = [...currentSectors] as SectorTriple
+        lastSectorStates = [...sectorStates] as SectorStateTriple
+        currentSectors = [null,null,null]
+        sectorStates = ['active','none','none']
+        sectorStartTime = 0
+        sector = 0
+        lapTime = remainder
+        lap++
+        if (!driver) {
+          targetLapPace = sampleLapPace()
+          sectorPhase = Math.random()*Math.PI*2
+          cornerPhase = Math.random()*Math.PI*2
+        }
+      }
     }
     const target = driver ? point(distance).setX(driver.position.x).setZ(driver.position.y) : positionAt(distance,carWet)
     if (!driver && gridBlend>0) {
@@ -2577,6 +2653,12 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
       damage:driver?.damage ?? 0,
       lap,lapTime,lastLap,
       bestLap:lapTimes.length ? Math.min(...lapTimes) : null,
+      sector,
+      sectorElapsed:Math.max(0,lapTime-sectorStartTime),
+      sectors:[...currentSectors] as SectorTriple,
+      sectorStates:[...sectorStates] as SectorStateTriple,
+      lastSectors:[...lastLapSectors] as SectorTriple,
+      lastSectorStates:[...lastSectorStates] as SectorStateTriple,
       dnf:triggeredDnf,
       markers,
       animating,
@@ -2616,6 +2698,9 @@ export async function createCircuit(canvas: HTMLCanvasElement, isDisposed: () =>
       lapTime,
       laps: [...lapTimes],
       bestLap: lapTimes.length ? Math.min(...lapTimes) : null,
+      bestSectors: [...bestSectors] as SectorTriple,
+      lapSectors: lapSectors.map(s=>[...s] as SectorTriple),
+      currentSectors: [...currentSectors] as SectorTriple,
       topSpeedKmh: topSpeed*3.6,
       distanceKm: totalDistance/1000,
       damagePct: Math.floor((driver?.damage ?? 0)*100),
